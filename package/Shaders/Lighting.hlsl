@@ -168,12 +168,17 @@ float2 GetTreeShiftVector(float4 position, float4 color)
 #		include "TreeWind/TreeWind.hlsli"
 #	endif
 
+#	if defined(CLOTH_SIM) && defined(SKINNED) && !defined(EYE)
+#		define CLOTH_SIM_VS
+#		include "ClothSimulation/ClothVS.hlsli"
+#	endif
+
 #	if defined(EXTENDED_MATERIALS) && defined(EM_TERRAIN_VT) && (defined(LODLANDSCAPE) || defined(LODLANDNOISE)) && !defined(WORLD_MAP)
 #		define EM_LOD_TERRAIN_VS
 #		include "ExtendedMaterials/ExtendedMaterialsLodTerrain.hlsli"
 #	endif
 
-#	if defined(TREE_WIND_VS) || defined(ANISOTROPIC_ALPHA)
+#	if defined(TREE_WIND_VS) || defined(ANISOTROPIC_ALPHA) || defined(CLOTH_SIM_VS)
 VS_OUTPUT main(VS_INPUT input, uint vertexID : SV_VertexID)
 #	else
 VS_OUTPUT main(VS_INPUT input)
@@ -227,6 +232,21 @@ VS_OUTPUT main(VS_INPUT input)
 	float3x4 worldMatrix = Skinned::GetBoneTransformMatrix(Bones, actualIndices, BonesPivot, input.BoneWeights);
 	precise float4 worldPosition = float4(mul(inputPosition, transpose(worldMatrix)), 1);
 
+#		if defined(CLOTH_SIM_VS)
+	float clothBlend = 0.0;
+	ClothOutputVertex clothVert = (ClothOutputVertex)0;
+	if (ClothSim::IsActive()) {
+		clothVert = ClothSim::FetchVertex(vertexID);
+		clothBlend = saturate(clothVert.PosLocal.w * ClothSim::BlendScale);
+		if (clothBlend > 0.0) {
+			precise float3 clothWorldPos = ClothSim::TransformLocalToCameraWS(ClothSim::RootToWorld, clothVert.PosLocal.xyz, BonesPivot);
+			precise float3 clothPrevWorldPos = ClothSim::TransformLocalToCameraWS(ClothSim::PrevRootToWorld, clothVert.PrevPosLocal.xyz, PreviousBonesPivot);
+			worldPosition.xyz = clothBlend >= 0.9999 ? clothWorldPos : lerp(worldPosition.xyz, clothWorldPos, clothBlend);
+			previousWorldPosition.xyz = clothBlend >= 0.9999 ? clothPrevWorldPos : lerp(previousWorldPosition.xyz, clothPrevWorldPos, clothBlend);
+		}
+	}
+#		endif
+
 	float4 viewPos = mul(ViewProj, worldPosition);
 #	else  // !SKINNED
 #		if defined(TREE_WIND_VS)
@@ -276,6 +296,17 @@ VS_OUTPUT main(VS_INPUT input)
 	worldTbnTrTr[0] = normalize(worldTbnTrTr[0]);
 	worldTbnTrTr[1] = normalize(worldTbnTrTr[1]);
 	worldTbnTrTr[2] = normalize(worldTbnTrTr[2]);
+#			if defined(CLOTH_SIM_VS)
+	if (clothBlend > 0.0) {
+		float3x3 rootRot = ClothSim::GetRootRotationMatrix();
+		float3 clothT = normalize(mul(rootRot, clothVert.TangentLocal.xyz));
+		float3 clothB = normalize(mul(rootRot, clothVert.BitangentLocal.xyz));
+		float3 clothN = normalize(mul(rootRot, clothVert.NormalLocal.xyz));
+		worldTbnTrTr[0] = normalize(lerp(worldTbnTrTr[0], clothT, clothBlend));
+		worldTbnTrTr[1] = normalize(lerp(worldTbnTrTr[1], clothB, clothBlend));
+		worldTbnTrTr[2] = normalize(lerp(worldTbnTrTr[2], clothN, clothBlend));
+	}
+#			endif
 	worldTbnTr = transpose(worldTbnTrTr);
 	vsout.TBN0.xyz = worldTbnTr[0];
 	vsout.TBN1.xyz = worldTbnTr[1];

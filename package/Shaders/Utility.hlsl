@@ -115,12 +115,17 @@ float2 SmoothSaturate(float2 value)
 #		include "TreeWind/TreeWind.hlsli"
 #	endif
 
+#	if defined(CLOTH_SIM) && defined(SKINNED)
+#		define CLOTH_SIM_VS
+#		include "ClothSimulation/ClothVS.hlsli"
+#	endif
+
 #	if defined(EM_TERRAIN_VT) && defined(LOD_LANDSCAPE) && !defined(RENDER_SHADOWMAP)
 #		define EM_LOD_TERRAIN_VS
 #		include "ExtendedMaterials/ExtendedMaterialsLodTerrain.hlsli"
 #	endif
 
-#	if defined(TREE_WIND_VS)
+#	if defined(TREE_WIND_VS) || defined(CLOTH_SIM_VS)
 VS_OUTPUT main(VS_INPUT input, uint vertexID : SV_VertexID)
 #	else
 VS_OUTPUT main(VS_INPUT input)
@@ -178,6 +183,19 @@ VS_OUTPUT main(VS_INPUT input)
 	float3x4 worldMatrix = Skinned::GetBoneTransformMatrix(Bones, boneIndices, FrameBuffer::CameraPosAdjust.xyz, input.BoneWeights);
 	precise float4 positionWS = float4(mul(positionMS, transpose(worldMatrix)), 1);
 
+#			if defined(CLOTH_SIM_VS)
+	float clothBlend = 0.0;
+	ClothOutputVertex clothVert = (ClothOutputVertex)0;
+	if (ClothSim::IsActive()) {
+		clothVert = ClothSim::FetchVertex(vertexID);
+		clothBlend = saturate(clothVert.PosLocal.w * ClothSim::BlendScale);
+		if (clothBlend > 0.0) {
+			precise float3 clothPosWS = ClothSim::TransformLocalToCameraWS(ClothSim::RootToWorld, clothVert.PosLocal.xyz, FrameBuffer::CameraPosAdjust.xyz);
+			positionWS.xyz = clothBlend >= 0.9999 ? clothPosWS : lerp(positionWS.xyz, clothPosWS, clothBlend);
+		}
+	}
+#			endif
+
 	positionCS = mul(FrameBuffer::CameraViewProj, positionWS);
 #		else
 	precise float4x4 modelViewProj = mul(FrameBuffer::CameraViewProj, World);
@@ -208,6 +226,12 @@ VS_OUTPUT main(VS_INPUT input)
 #			if defined(SKINNED)
 	float3x3 boneRSMatrix = Skinned::GetBoneRSMatrix(Bones, boneIndices, input.BoneWeights);
 	normalMS = normalize(mul(normalMS, transpose(boneRSMatrix)));
+#				if defined(CLOTH_SIM_VS)
+	if (clothBlend > 0.0) {
+		float3 clothNormalWS = normalize(mul(ClothSim::GetRootRotationMatrix(), clothVert.NormalLocal.xyz));
+		normalMS = normalize(lerp(normalMS, clothNormalWS, clothBlend));
+	}
+#				endif
 	normalVS = mul(FrameBuffer::CameraView, float4(normalMS, 0)).xyz;
 #			else
 	normalVS = mul(mul(FrameBuffer::CameraView, World), float4(normalMS, 0)).xyz;

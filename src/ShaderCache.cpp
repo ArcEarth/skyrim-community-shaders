@@ -19,6 +19,7 @@
 #include "Utils/ShaderContentStore.h"
 #include "Utils/ShaderLookupCache.h"
 
+#include "Features/ClothSimulation.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/OrderIndependentTransparency.h"
@@ -803,6 +804,10 @@ namespace SIE
 			// change Utility permutations); Tree Wind needs its define here so depth and shadows sway with Lighting.
 			if (globals::features::treeWind.loaded && globals::features::treeWind.HasShaderDefine(RE::BSShader::Type::Utility)) {
 				defines[lastIndex++] = { globals::features::treeWind.GetShaderDefineName().data(), nullptr };
+			}
+			// Cloth simulation needs its define on skinned Utility passes so depth prepass and shadow maps match Lighting.
+			if ((descriptor & static_cast<uint32_t>(Skinned)) && globals::features::clothSimulation.loaded && globals::features::clothSimulation.HasShaderDefine(RE::BSShader::Type::Utility)) {
+				defines[lastIndex++] = { globals::features::clothSimulation.GetShaderDefineName().data(), nullptr };
 			}
 			// LOD land's depth pass snaps to the LAND heights as its Lighting pass does.
 			if ((descriptor & static_cast<uint32_t>(LodLandscape)) && globals::features::extendedMaterials.loaded && globals::features::extendedMaterials.TerrainVTActive()) {

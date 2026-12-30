@@ -16,6 +16,7 @@
 #include "EngineFixes/SunShadowMaskFix.h"
 #include "FeatureIssues.h"
 #include "Features/CSEditor.h"
+#include "Features/ClothSimulation.h"
 #include "Features/CloudShadows.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
@@ -238,6 +239,11 @@ void State::Draw(bool a_isCompute)
 		if (globals::features::extendedTranslucency.loaded && !a_isCompute) {
 			ZoneScopedN("ExtendedTranslucency::SetShaderResources");
 			globals::features::extendedTranslucency.SetShaderResources(context);
+		}
+
+		if (globals::features::clothSimulation.loaded && !a_isCompute) {
+			ZoneScopedN("ClothSimulation::SetShaderResources");
+			globals::features::clothSimulation.SetShaderResources(context);
 		}
 
 		if (globals::features::extendedMaterials.loaded) {

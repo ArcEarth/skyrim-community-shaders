@@ -1,5 +1,23 @@
 {
     "variants": {
+        "ClothSimulation/ClothSkinTargetCS.hlsl": [
+            { "defines": [] }
+        ],
+        "ClothSimulation/ClothPredictCS.hlsl": [
+            { "defines": [] }
+        ],
+        "ClothSimulation/ClothSolveConstraintsCS.hlsl": [
+            { "defines": [] }
+        ],
+        "ClothSimulation/ClothCollideCS.hlsl": [
+            { "defines": [] }
+        ],
+        "ClothSimulation/ClothFinalizeCS.hlsl": [
+            { "defines": [] }
+        ],
+        "ClothSimulation/ClothSimulateFusedCS.hlsl": [
+            { "defines": [] }
+        ],
         "ExtendedMaterials/HeightPyramid.cs.hlsl": [
             { "defines": ["PASS=0"] },
             { "defines": ["PASS=1"] },

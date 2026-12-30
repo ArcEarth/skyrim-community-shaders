@@ -5,6 +5,7 @@
 #include "Deferred.h"
 #include "Features/AtmosphericOptics.h"
 #include "Features/CSEditor.h"
+#include "Features/ClothSimulation.h"
 #include "Features/CloudShadows.h"
 #include "Features/DeveloperTools.h"
 #include "Features/DynamicCubemaps.h"
@@ -122,6 +123,7 @@ namespace globals
 		PostProcessing postProcessing{};
 		ProceduralAurora proceduralAurora{};
 		AtmosphericOptics atmosphericOptics{};
+		ClothSimulation clothSimulation{};
 
 		namespace llf
 		{

@@ -5,6 +5,7 @@
 #include "FeatureVersions.h"
 #include "Features/AtmosphericOptics.h"
 #include "Features/CSEditor.h"
+#include "Features/ClothSimulation.h"
 #include "Features/CloudShadows.h"
 #include "Features/DeveloperTools.h"
 #include "Features/DynamicCubemaps.h"
@@ -294,7 +295,8 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::skin,
 		&globals::features::postProcessing,
 		&globals::features::proceduralAurora,
-		&globals::features::atmosphericOptics
+		&globals::features::atmosphericOptics,
+		&globals::features::clothSimulation
 	};
 
 	return features;

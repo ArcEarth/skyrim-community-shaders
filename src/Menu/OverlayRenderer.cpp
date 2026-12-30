@@ -32,6 +32,7 @@
 #include "Utils/Notifications.h"
 #include "Utils/UISurface.h"
 
+#include "Features/ClothSimulation.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
 namespace
@@ -421,6 +422,7 @@ bool OverlayRenderer::ShouldSkipRendering()
 			 effectFailed ||
 			 globals::features::performanceOverlay.IsOverlayVisible() ||
 			 globals::features::performanceOverlay.settings.ShowWeatherPicker ||
+			 globals::features::clothSimulation.IsOverlayVisible() ||
 			 renderDoc->ShouldShowOverlay());
 }
 

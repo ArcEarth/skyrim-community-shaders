@@ -1,4 +1,5 @@
 #include "Deferred.h"
+#include "Features/ClothSimulation.h"
 #include "Features/Upscaling.h"
 #include "FrameAnnotations.h"
 #include "Globals.h"
@@ -174,6 +175,9 @@ bool Load()
 
 	auto messaging = SKSE::GetMessagingInterface();
 	messaging->RegisterListener("SKSE", MessageHandler);
+	messaging->RegisterListener("hdtSMP64", [](SKSE::MessagingInterface::Message* a_msg) {
+		globals::features::clothSimulation.OnFsmpMessage(a_msg);
+	});
 
 	globals::OnInit();
 	globals::ReInit();
