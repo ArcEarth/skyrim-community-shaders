@@ -7,17 +7,27 @@ StructuredBuffer<uint> RenderAdjTris : register(t3);
 StructuredBuffer<float4> CurBones : register(t4);
 StructuredBuffer<uint> ActiveRenderIndices : register(t5);
 StructuredBuffer<ClothSimRestParticle> SimRestParticles : register(t6);
+StructuredBuffer<ClothProxyVertexFrame> ProxyFrames : register(t7);
 
 RWStructuredBuffer<ClothOutputVertex> OutVertices : register(u0);
 
-void BuildTriFrame(float3 a, float3 b, float3 c, float3 fbN, float3 fbT, out float3 outT, out float3 outB, out float3 outN)
+float3 EvalPhongSurface(float3 a, float3 b, float3 c, float3 na, float3 nb, float3 nc, float w0, float u, float v)
 {
-	float3 e1 = b - a;
-	float3 e2 = c - a;
-	outT = ClothSafeNormalize(e1, fbT);
-	outN = ClothSafeNormalize(cross(e1, e2), fbN);
-	outB = ClothSafeNormalize(cross(outN, outT), ClothSafeNormalize(cross(fbN, fbT), float3(0.0, 1.0, 0.0)));
-	outT = ClothSafeNormalize(cross(outB, outN), outT);
+	float3 pLin = w0 * a + u * b + v * c;
+	float3 pa = pLin - dot(pLin - a, na) * na;
+	float3 pb = pLin - dot(pLin - b, nb) * nb;
+	float3 pc = pLin - dot(pLin - c, nc) * nc;
+	return lerp(pLin, w0 * pa + u * pb + v * pc, 0.65);
+}
+
+float4 NlerpQuat3(float4 q0, float4 q1, float4 q2, float w0, float u, float v)
+{
+	// Align quaternion hemispheres to q0 so antipodal flips never cancel during interpolation
+	if (dot(q0, q1) < 0.0) q1 = -q1;
+	if (dot(q0, q2) < 0.0) q2 = -q2;
+	float4 q = w0 * q0 + u * q1 + v * q2;
+	float lenSq = dot(q, q);
+	return lenSq > 1e-10 ? q * rsqrt(lenSq) : q0;
 }
 
 [numthreads(64, 1, 1)]
@@ -53,12 +63,19 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
 	float3 bBind = rv.BitangentBind.xyz;
 	float handednessBind = dot(cross(nBind, tBind), bBind) < 0.0 ? -1.0 : 1.0;
 
-	// Proxy surface deformer path: reconstruct high-res position & TBN from bound coarse proxy triangle
+	// Smooth Phong + per-proxy-vertex quaternion surface deformer: eliminates proxy triangle faceting / pixelation
 	if (rv.ProxyBary.w > 0.5) {
 		ClothSimTriangle tri = ClothTriangles[rv.ActiveSimIdx];
-		float3 r0 = SimRestParticles[tri.V0].PosBind.xyz;
-		float3 r1 = SimRestParticles[tri.V1].PosBind.xyz;
-		float3 r2 = SimRestParticles[tri.V2].PosBind.xyz;
+		ClothSimRestParticle rp0 = SimRestParticles[tri.V0];
+		ClothSimRestParticle rp1 = SimRestParticles[tri.V1];
+		ClothSimRestParticle rp2 = SimRestParticles[tri.V2];
+
+		float3 r0 = rp0.PosBind.xyz;
+		float3 r1 = rp1.PosBind.xyz;
+		float3 r2 = rp2.PosBind.xyz;
+		float3 rN0 = ClothSafeNormalize(rp0.NormalBind.xyz, nBind);
+		float3 rN1 = ClothSafeNormalize(rp1.NormalBind.xyz, nBind);
+		float3 rN2 = ClothSafeNormalize(rp2.NormalBind.xyz, nBind);
 
 		ClothSimParticleState s0 = Particles[tri.V0];
 		ClothSimParticleState s1 = Particles[tri.V1];
@@ -66,30 +83,47 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
 		float3 p0 = s0.Pos.xyz;
 		float3 p1 = s1.Pos.xyz;
 		float3 p2 = s2.Pos.xyz;
-		float3 q0 = s0.LastFramePos.xyz;
-		float3 q1 = s1.LastFramePos.xyz;
-		float3 q2 = s2.LastFramePos.xyz;
+		float3 prev0 = s0.LastFramePos.xyz;
+		float3 prev1 = s1.LastFramePos.xyz;
+		float3 prev2 = s2.LastFramePos.xyz;
+
+		ClothProxyVertexFrame f0 = ProxyFrames[tri.V0];
+		ClothProxyVertexFrame f1 = ProxyFrames[tri.V1];
+		ClothProxyVertexFrame f2 = ProxyFrames[tri.V2];
 
 		float u = rv.ProxyBary.x;
 		float v = rv.ProxyBary.y;
 		float w0 = 1.0 - u - v;
-		float h = rv.ProxyBary.z;
 
-		float3 rT, rB, rN;
-		BuildTriFrame(r0, r1, r2, nBind, tBind, rT, rB, rN);
-		float3 cT, cB, cN;
-		BuildTriFrame(p0, p1, p2, rN, rT, cT, cB, cN);
-		float3 prevN = ClothSafeNormalize(cross(q1 - q0, q2 - q0), cN);
+		float4 qSmooth = NlerpQuat3(f0.DeformQuat, f1.DeformQuat, f2.DeformQuat, w0, u, v);
+		float4 qPrevSmooth = NlerpQuat3(f0.PrevDeformQuat, f1.PrevDeformQuat, f2.PrevDeformQuat, w0, u, v);
 
-		// Keep normal hemisphere aligned with the rest-to-deformed frame
-		float3 simPos = w0 * p0 + u * p1 + v * p2 + cN * h;
-		float3 prevPos = w0 * q0 + u * q1 + v * q2 + prevN * h;
+		// Exact 3D bind-pose residual from smooth rest Phong surface (zero seam step, preserves sculpted pleats & thickness)
+		float3 rSmooth = EvalPhongSurface(r0, r1, r2, rN0, rN1, rN2, w0, u, v);
+		float3 restOffset = rv.PosBind.xyz - rSmooth;
+		float offLenSq = dot(restOffset, restOffset);
+		if (offLenSq > 256.0) {
+			restOffset *= 16.0 * rsqrt(offLenSq);
+		}
 
-		// Rotate high-res bind-pose normal & tangent from rest triangle frame into deformed triangle frame
-		float3 simN = ClothSafeNormalize(cT * dot(nBind, rT) + cB * dot(nBind, rB) + cN * dot(nBind, rN), cN);
-		float3 rawT = cT * dot(tBind, rT) + cB * dot(tBind, rB) + cN * dot(tBind, rN);
-		float3 simT = ClothSafeNormalize(rawT - simN * dot(rawT, simN), cT);
-		float3 simB = ClothSafeNormalize(cross(simN, simT) * handednessBind, cB);
+		float3 cN0 = f0.SmoothNormal.xyz;
+		float3 cN1 = f1.SmoothNormal.xyz;
+		float3 cN2 = f2.SmoothNormal.xyz;
+		float3 pSmooth = EvalPhongSurface(p0, p1, p2, cN0, cN1, cN2, w0, u, v);
+
+		float3 prevN0 = ClothQuatRotate(f0.PrevDeformQuat, rN0);
+		float3 prevN1 = ClothQuatRotate(f1.PrevDeformQuat, rN1);
+		float3 prevN2 = ClothQuatRotate(f2.PrevDeformQuat, rN2);
+		float3 prevSmooth = EvalPhongSurface(prev0, prev1, prev2, prevN0, prevN1, prevN2, w0, u, v);
+
+		float3 simPos = pSmooth + ClothQuatRotate(qSmooth, restOffset);
+		float3 prevPos = prevSmooth + ClothQuatRotate(qPrevSmooth, restOffset);
+
+		// Smoothly rotate high-res bind-pose TBN by the interpolated vertex quaternion
+		float3 simN = ClothSafeNormalize(ClothQuatRotate(qSmooth, nBind), cN0);
+		float3 rawT = ClothQuatRotate(qSmooth, tBind);
+		float3 simT = ClothSafeNormalize(rawT - simN * dot(rawT, simN), rawT);
+		float3 simB = ClothSafeNormalize(cross(simN, simT) * handednessBind, ClothQuatRotate(qSmooth, bBind));
 
 		ClothOutputVertex outVert;
 		outVert.PosLocal = float4(simPos, blendWeight);

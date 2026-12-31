@@ -50,6 +50,7 @@ namespace ClothSim
 		ColliderGroup group = ColliderGroup::Torso;
 		bool requireAttached = false;      // Skip capsule unless boneA (NiNode) has visible non-culled child geometry
 		bool autoFitAttachment = false;    // Fit capsule segment from grip node through attached child worldBound.center
+		bool enabled = true;               // Per-capsule toggle (editable live in UI and persisted to ColliderOverrides.json)
 	};
 
 	/** @brief Named body collider preset (e.g. cbbe_3ba, vanilla_female, vanilla_male, bhunp, himbo). */
@@ -57,6 +58,7 @@ namespace ClothSim
 	{
 		std::string name;
 		float floorOffset = 3.5f;
+		float groupScales[5]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };  // Torso, Leg, Arm, Head, Gear radius multipliers
 		std::vector<CapsuleSpecDef> capsules;
 	};
 
@@ -92,6 +94,8 @@ namespace ClothSim
 		ColliderDebugMeta debugMeta[kMaxBodyCapsules]{};
 		uint32_t capsuleCount = 0;
 		uint32_t selfCapsuleCount = 0;
+		uint32_t bodyCoreCapsuleCount = 0;
+		float4 bodyCenterLocal{ 0.0f, 0.0f, 0.0f, 0.0f };  // xyz = pelvis centerline (actor-local), w = valid (0/1)
 		float floorLocalZ = -100.0f;
 
 		float4 envPlanes[kMaxEnvPlanes]{};
@@ -124,12 +128,14 @@ namespace ClothSim
 		OffsetFrame frameB = OffsetFrame::ActorRoot;
 		bool requireAttached = false;
 		bool autoFitAttachment = false;
+		bool enabled = true;
 	};
 
 	struct ResolvedColliderRig
 	{
 		std::string rigName;
 		float floorOffset = 3.5f;
+		float groupScales[5]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
 		std::vector<ResolvedCapsuleBone> capsules;
 		RE::NiPointer<RE::NiAVObject> pelvisBone;
 		RE::NiPointer<RE::NiAVObject> spineBone;
@@ -139,6 +145,8 @@ namespace ClothSim
 		RE::NiPointer<RE::NiAVObject> rightUpperArmBone;
 		RE::NiPointer<RE::NiAVObject> leftThighBone;
 		RE::NiPointer<RE::NiAVObject> rightThighBone;
+		RE::NiPointer<RE::NiAVObject> leftCalfBone;
+		RE::NiPointer<RE::NiAVObject> rightCalfBone;
 		RE::NiPointer<RE::NiAVObject> leftFoot;
 		RE::NiPointer<RE::NiAVObject> rightFoot;
 		bool valid = false;

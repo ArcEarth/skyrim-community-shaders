@@ -62,10 +62,31 @@ namespace ClothSim
 			return a_hash;
 		}
 
+		LayerCouplingMode ParseLayerCouplingMode(std::string_view a_str)
+		{
+			const std::string lower = ToLowerCopy(a_str);
+			if (lower == "signed_separation" || lower == "signedseparation")
+				return LayerCouplingMode::SignedSeparation;
+			if (lower == "independent")
+				return LayerCouplingMode::Independent;
+			return LayerCouplingMode::AutoUnifiedProxy;
+		}
+
+		SelfCollisionMode ParseSelfCollisionMode(std::string_view a_str)
+		{
+			const std::string lower = ToLowerCopy(a_str);
+			if (lower == "point" || lower == "pt" || lower == "pointpoint" || lower == "point_point")
+				return SelfCollisionMode::PointPoint;
+			if (lower == "triangle" || lower == "tri" || lower == "pointtriangle" || lower == "point_triangle")
+				return SelfCollisionMode::PointTriangle;
+			return SelfCollisionMode::Off;
+		}
+
 		uint64_t ComputeCookHash(const ResolvedClothConfig& a_cfg, std::string_view a_maskPath)
 		{
 			uint64_t h = 14695981039346656037ULL;
 			h = Fnv1aMix(h, static_cast<uint64_t>(a_cfg.pinMode));
+			h = Fnv1aMix(h, static_cast<uint64_t>(a_cfg.layerCouplingMode));
 			h = Fnv1aMix(h, a_cfg.requireClothBones ? 1u : 0u);
 			h = Fnv1aMix(h, a_cfg.doubleShellCoupling ? 1u : 0u);
 			h = Fnv1aMix(h, a_cfg.enableProxyMesh ? 1u : 0u);
@@ -76,7 +97,9 @@ namespace ClothSim
 			h = Fnv1aMix(h, static_cast<uint64_t>(std::lround(a_cfg.maxDistanceGeodesicScale * 1000.0f)));
 			h = Fnv1aMix(h, static_cast<uint64_t>(std::lround(a_cfg.tetherGeodesicScale * 1000.0f)));
 			h = Fnv1aMix(h, static_cast<uint64_t>(std::lround(a_cfg.backstopDepthScale * 1000.0f)));
+			h = Fnv1aMix(h, static_cast<uint64_t>(std::lround(a_cfg.selfCollisionSeamFade * 1000.0f)));
 			h = Fnv1aString(h, a_maskPath);
+			h = Fnv1aString(h, a_cfg.selfCollisionMaskPath);
 			for (const auto& b : a_cfg.extraClothBones)
 				h = Fnv1aString(h, b);
 			for (const auto& b : a_cfg.pinBones)
@@ -163,8 +186,17 @@ namespace ClothSim
 			readFloat("maxDistScale", a_dst.maxDistScale, 0.1f, 4.0f);
 			readFloat("tetherSlack", a_dst.tetherSlack, 0.0f, 0.5f);
 			readFloat("backstopStrength", a_dst.backstopStrength, 0.0f, 1.0f);
+			readFloat("petticoatStrength", a_dst.petticoatStrength, 0.0f, 1.0f);
+			readFloat("petticoatFullness", a_dst.petticoatFullness, 0.5f, 1.5f);
+			readFloat("selfCollisionThickness", a_dst.selfCollisionThickness, 0.1f, 3.0f);
+			readFloat("selfCollisionFriction", a_dst.selfCollisionFriction, 0.0f, 1.0f);
+			readFloat("selfCollisionStiffness", a_dst.selfCollisionStiffness, 0.05f, 1.0f);
 			if (a_j.contains("doubleShellCoupling") && a_j["doubleShellCoupling"].is_boolean())
 				a_dst.doubleShellCoupling = a_j["doubleShellCoupling"].get<bool>();
+			if (a_j.contains("layerCouplingMode") && a_j["layerCouplingMode"].is_string())
+				a_dst.layerCouplingMode = ParseLayerCouplingMode(a_j["layerCouplingMode"].get<std::string>());
+			if (a_j.contains("selfCollisionMode") && a_j["selfCollisionMode"].is_string())
+				a_dst.selfCollisionMode = ParseSelfCollisionMode(a_j["selfCollisionMode"].get<std::string>());
 		}
 
 		std::string ExtractDiffusePath(const RE::BSRenderPass* a_pass)
@@ -184,6 +216,60 @@ namespace ClothSim
 			return {};
 		}
 
+		constexpr const char* kColliderOverridesPath = "Data/SKSE/Plugins/CommunityShaders/ClothSimulation/ColliderOverrides.json";
+
+		void LoadColliderOverridesFile(std::unordered_map<std::string, ColliderRigDef>& a_rigs)
+		{
+			std::error_code ec;
+			if (!std::filesystem::exists(kColliderOverridesPath, ec))
+				return;
+			try {
+				std::ifstream in(kColliderOverridesPath);
+				if (!in.is_open())
+					return;
+				nlohmann::json root = nlohmann::json::parse(in, nullptr, true, true);
+				if (!root.is_object() || !root.contains("rigs") || !root["rigs"].is_object())
+					return;
+				for (auto it = root["rigs"].begin(); it != root["rigs"].end(); ++it) {
+					const std::string key = ToLowerCopy(it.key());
+					auto rigIt = a_rigs.find(key);
+					if (rigIt == a_rigs.end() || !it.value().is_object())
+						continue;
+					auto& rig = rigIt->second;
+					const auto& obj = it.value();
+					if (obj.contains("groupScales") && obj["groupScales"].is_array()) {
+						const auto& gs = obj["groupScales"];
+						for (size_t g = 0; g < 5 && g < gs.size(); ++g) {
+							if (gs[g].is_number())
+								rig.groupScales[g] = std::clamp(gs[g].get<float>(), 0.50f, 1.60f);
+						}
+					}
+					if (obj.contains("capsules") && obj["capsules"].is_object()) {
+						const auto& caps = obj["capsules"];
+						for (auto& cap : rig.capsules) {
+							const std::string capKey = cap.label.empty() ? cap.boneA : cap.label;
+							if (!caps.contains(capKey) || !caps[capKey].is_object())
+								continue;
+							const auto& cj = caps[capKey];
+							if (cj.contains("enabled") && cj["enabled"].is_boolean())
+								cap.enabled = cj["enabled"].get<bool>();
+							if (cj.contains("radiusA") && cj["radiusA"].is_number())
+								cap.radiusA = std::clamp(cj["radiusA"].get<float>(), 0.5f, 30.0f);
+							if (cj.contains("radiusB") && cj["radiusB"].is_number())
+								cap.radiusB = std::clamp(cj["radiusB"].get<float>(), 0.5f, 30.0f);
+							if (cj.contains("offsetA") && cj["offsetA"].is_array() && cj["offsetA"].size() >= 3)
+								cap.offsetA = { cj["offsetA"][0].get<float>(), cj["offsetA"][1].get<float>(), cj["offsetA"][2].get<float>() };
+							if (cj.contains("offsetB") && cj["offsetB"].is_array() && cj["offsetB"].size() >= 3)
+								cap.offsetB = { cj["offsetB"][0].get<float>(), cj["offsetB"][1].get<float>(), cj["offsetB"][2].get<float>() };
+						}
+					}
+				}
+				logger::info("[ClothSimulation] Loaded collider overrides from '{}'", kColliderOverridesPath);
+			} catch (const std::exception& e) {
+				logger::warn("[ClothSimulation] Failed to load '{}': {}", kColliderOverridesPath, e.what());
+			}
+		}
+
 		const RE::NiStringExtraData* FindClothExtraData(const RE::BSGeometry* a_geometry)
 		{
 			auto checkObj = [](const RE::NiObjectNET* a_obj) -> const RE::NiStringExtraData* {
@@ -201,6 +287,11 @@ namespace ClothSim
 				return checkObj(a_geometry->parent);
 			return nullptr;
 		}
+	}
+
+	uint64_t ComputeCookConfigHash(const ResolvedClothConfig& a_cfg, std::string_view a_maskPath)
+	{
+		return ComputeCookHash(a_cfg, a_maskPath);
 	}
 
 	float4 UvMaskTexture::Sample(float a_u, float a_v) const
@@ -277,8 +368,8 @@ namespace ClothSim
 		{
 			MaterialPreset linen{};
 			linen.name = "linen";
-			linen.stretchCompliance = 0.00002f;
-			linen.bendCompliance = 0.012f;
+			linen.stretchCompliance = 0.00001f;
+			linen.bendCompliance = 0.00003f;
 			linen.damping = 0.7f;
 			linen.dragCoeff = 2.8f;
 			linen.liftCoeff = 2.0f;
@@ -287,8 +378,8 @@ namespace ClothSim
 		{
 			MaterialPreset silk{};
 			silk.name = "silk";
-			silk.stretchCompliance = 0.000015f;
-			silk.bendCompliance = 0.025f;
+			silk.stretchCompliance = 0.00001f;
+			silk.bendCompliance = 0.00009f;
 			silk.damping = 0.5f;
 			silk.inertiaScale = 0.9f;
 			silk.dragCoeff = 3.2f;
@@ -299,7 +390,7 @@ namespace ClothSim
 			MaterialPreset leather{};
 			leather.name = "leather";
 			leather.stretchCompliance = 0.000005f;
-			leather.bendCompliance = 0.0025f;
+			leather.bendCompliance = 0.000004f;
 			leather.damping = 1.2f;
 			leather.inertiaScale = 0.75f;
 			leather.dragCoeff = 1.6f;
@@ -309,8 +400,8 @@ namespace ClothSim
 		{
 			MaterialPreset heavyCloak{};
 			heavyCloak.name = "heavy_cloak";
-			heavyCloak.stretchCompliance = 0.000008f;
-			heavyCloak.bendCompliance = 0.0045f;
+			heavyCloak.stretchCompliance = 0.000006f;
+			heavyCloak.bendCompliance = 0.000008f;
 			heavyCloak.damping = 1.0f;
 			heavyCloak.inertiaScale = 0.8f;
 			heavyCloak.dragCoeff = 2.0f;
@@ -476,6 +567,8 @@ namespace ClothSim
 					rule.materialName = obj.value("material", "wool_cape");
 					rule.colliderRigName = obj.value("colliderRig", "");
 					rule.maskTexturePath = obj.value("maskTexture", "");
+			rule.selfCollisionMaskPath = obj.value("selfCollisionMask", "");
+			rule.selfCollisionSeamFade = std::clamp(obj.value("selfCollisionSeamFade", 4.0f), 0.0f, 20.0f);
 					const char* defaultPinMode = !rule.pinBones.empty() ? "pin_bones" : (rule.maskTexturePath.empty() ? "auto_bones" : "mask");
 					rule.pinMode = ParsePinMode(obj.value("pinMode", defaultPinMode));
 					rule.requireClothBones = obj.value("requireClothBones", rule.pinMode == PinMode::AutoBones || rule.pinMode == PinMode::MaskAndBones);
@@ -587,10 +680,108 @@ namespace ClothSim
 		return mask;
 	}
 
+	void ConfigRegistry::LoadColliderOverrides()
+	{
+		LoadColliderOverridesFile(colliderRigs);
+	}
+
+	bool ConfigRegistry::SaveColliderOverrides() const
+	{
+		nlohmann::json rigsJson = nlohmann::json::object();
+		for (const auto& [key, rig] : colliderRigs) {
+			const auto baseIt = baseColliderRigs.find(key);
+			if (baseIt == baseColliderRigs.end())
+				continue;
+			const auto& baseRig = baseIt->second;
+
+			nlohmann::json rigOut = nlohmann::json::object();
+			bool groupChanged = false;
+			nlohmann::json gs = nlohmann::json::array();
+			for (size_t g = 0; g < 5; ++g) {
+				gs.push_back(rig.groupScales[g]);
+				if (std::abs(rig.groupScales[g] - baseRig.groupScales[g]) > 1e-4f)
+					groupChanged = true;
+			}
+			if (groupChanged)
+				rigOut["groupScales"] = std::move(gs);
+
+			nlohmann::json capsOut = nlohmann::json::object();
+			for (const auto& cap : rig.capsules) {
+				const std::string capKey = cap.label.empty() ? cap.boneA : cap.label;
+				const CapsuleSpecDef* baseCap = nullptr;
+				for (const auto& bc : baseRig.capsules) {
+					const std::string bcKey = bc.label.empty() ? bc.boneA : bc.label;
+					if (bcKey == capKey) {
+						baseCap = &bc;
+						break;
+					}
+				}
+				if (!baseCap)
+					continue;
+				const bool diff = (cap.enabled != baseCap->enabled) ||
+				                  (std::abs(cap.radiusA - baseCap->radiusA) > 1e-3f) ||
+				                  (std::abs(cap.radiusB - baseCap->radiusB) > 1e-3f) ||
+				                  (std::abs(cap.offsetA.x - baseCap->offsetA.x) > 1e-3f) ||
+				                  (std::abs(cap.offsetA.y - baseCap->offsetA.y) > 1e-3f) ||
+				                  (std::abs(cap.offsetA.z - baseCap->offsetA.z) > 1e-3f) ||
+				                  (std::abs(cap.offsetB.x - baseCap->offsetB.x) > 1e-3f) ||
+				                  (std::abs(cap.offsetB.y - baseCap->offsetB.y) > 1e-3f) ||
+				                  (std::abs(cap.offsetB.z - baseCap->offsetB.z) > 1e-3f);
+				if (!diff)
+					continue;
+				capsOut[capKey] = {
+					{ "enabled", cap.enabled },
+					{ "radiusA", cap.radiusA },
+					{ "radiusB", cap.radiusB },
+					{ "offsetA", { cap.offsetA.x, cap.offsetA.y, cap.offsetA.z } },
+					{ "offsetB", { cap.offsetB.x, cap.offsetB.y, cap.offsetB.z } }
+				};
+			}
+			if (!capsOut.empty())
+				rigOut["capsules"] = std::move(capsOut);
+			if (!rigOut.empty())
+				rigsJson[rig.name] = std::move(rigOut);
+		}
+
+		try {
+			std::filesystem::path outPath(kColliderOverridesPath);
+			std::error_code ec;
+			if (rigsJson.empty()) {
+				if (std::filesystem::exists(outPath, ec))
+					std::filesystem::remove(outPath, ec);
+				logger::info("[ClothSimulation] Cleared collider overrides ('{}')", kColliderOverridesPath);
+				return true;
+			}
+			std::filesystem::create_directories(outPath.parent_path(), ec);
+			std::ofstream out(outPath);
+			if (!out.is_open())
+				return false;
+			nlohmann::json root{ { "version", 1 }, { "rigs", std::move(rigsJson) } };
+			out << root.dump(2);
+			logger::info("[ClothSimulation] Saved collider overrides to '{}'", kColliderOverridesPath);
+			return true;
+		} catch (const std::exception& e) {
+			logger::warn("[ClothSimulation] Failed to save '{}': {}", kColliderOverridesPath, e.what());
+			return false;
+		}
+	}
+
+	void ConfigRegistry::ResetColliderRigOverrides(std::string_view a_name)
+	{
+		const std::string key = ToLowerCopy(a_name);
+		auto baseIt = baseColliderRigs.find(key);
+		auto curIt = colliderRigs.find(key);
+		if (baseIt != baseColliderRigs.end() && curIt != colliderRigs.end()) {
+			curIt->second = baseIt->second;
+		}
+		SaveColliderOverrides();
+	}
+
 	void ConfigRegistry::Reload()
 	{
 		materials.clear();
 		colliderRigs.clear();
+		baseColliderRigs.clear();
 		equipmentRules.clear();
 		maskCache.clear();
 		colliderRigNames.clear();
@@ -601,6 +792,8 @@ namespace ClothSim
 		const std::filesystem::path baseDir = std::filesystem::path("Data") / "ClothSimulation";
 		LoadMaterialsFromDir(baseDir / "Materials");
 		LoadCollidersFromDir(baseDir / "Colliders");
+		baseColliderRigs = colliderRigs;
+		LoadColliderOverrides();
 		LoadEquipmentFromDir(baseDir / "Equipment");
 
 		// If no Equipment JSON was found on disk, register built-in Nightingale fallback rule so testing always works
@@ -637,6 +830,28 @@ namespace ClothSim
 			return &it->second;
 		if (!colliderRigs.empty())
 			return &colliderRigs.begin()->second;
+		return nullptr;
+	}
+
+	ColliderRigDef* ConfigRegistry::GetMutableColliderRig(std::string_view a_name)
+	{
+		if (auto it = colliderRigs.find(ToLowerCopy(a_name)); it != colliderRigs.end())
+			return &it->second;
+		if (auto it = colliderRigs.find("cbbe_3ba"); it != colliderRigs.end())
+			return &it->second;
+		if (!colliderRigs.empty())
+			return &colliderRigs.begin()->second;
+		return nullptr;
+	}
+
+	const ColliderRigDef* ConfigRegistry::GetBaseColliderRig(std::string_view a_name) const
+	{
+		if (auto it = baseColliderRigs.find(ToLowerCopy(a_name)); it != baseColliderRigs.end())
+			return &it->second;
+		if (auto it = baseColliderRigs.find("cbbe_3ba"); it != baseColliderRigs.end())
+			return &it->second;
+		if (!baseColliderRigs.empty())
+			return &baseColliderRigs.begin()->second;
 		return nullptr;
 	}
 
@@ -690,6 +905,8 @@ namespace ClothSim
 					if (j.contains("colliderRig") && j["colliderRig"].is_string())
 						cfg.colliderRigName = j["colliderRig"].get<std::string>();
 					maskPath = j.value("maskTexture", "");
+					cfg.selfCollisionMaskPath = j.value("selfCollisionMask", "");
+					cfg.selfCollisionSeamFade = std::clamp(j.value("selfCollisionSeamFade", 4.0f), 0.0f, 20.0f);
 					cfg.extraClothBones = ReadStringList(j, "extraClothBones");
 					cfg.pinBones = ReadStringList(j, "pinBones");
 					const char* defaultPinMode = !cfg.pinBones.empty() ? "pin_bones" : (maskPath.empty() ? "auto_bones" : "mask");
@@ -705,7 +922,10 @@ namespace ClothSim
 				if (const auto* m = GetMaterial(val))
 					cfg.material = *m;
 			}
+			cfg.maskPath = maskPath;
 			cfg.maskTexture = LoadOrGetMask(maskPath);
+			cfg.selfCollisionMaskTexture = LoadOrGetMask(cfg.selfCollisionMaskPath);
+			cfg.layerCouplingMode = cfg.material.layerCouplingMode;
 			cfg.enableProxyMesh = a_enableProxyMesh;
 			cfg.proxyTargetParticles = a_proxyTargetParticles;
 			cfg.cookConfigHash = ComputeCookHash(cfg, maskPath);
@@ -736,10 +956,15 @@ namespace ClothSim
 				cfg.material = *m;
 			}
 			cfg.colliderRigName = rule.colliderRigName.empty() ? a_defaultColliderRig : rule.colliderRigName;
+			cfg.maskPath = rule.maskTexturePath;
 			cfg.maskTexture = LoadOrGetMask(rule.maskTexturePath);
+			cfg.selfCollisionMaskPath = rule.selfCollisionMaskPath;
+			cfg.selfCollisionMaskTexture = LoadOrGetMask(rule.selfCollisionMaskPath);
+			cfg.selfCollisionSeamFade = rule.selfCollisionSeamFade;
 			cfg.extraClothBones = rule.extraClothBones;
 			cfg.pinBones = rule.pinBones;
 			cfg.pinMode = rule.pinMode;
+			cfg.layerCouplingMode = cfg.material.layerCouplingMode;
 			cfg.requireClothBones = rule.requireClothBones;
 			cfg.doubleShellCoupling = rule.doubleShellCoupling && cfg.material.doubleShellCoupling;
 			cfg.freeWeightThreshold = rule.freeWeightThreshold;
@@ -784,6 +1009,7 @@ namespace ClothSim
 							cfg.smpXmlPath = smpProfile.sourceXmlPath;
 							cfg.smpHasBodyPhysicsBones = smpProfile.hasBodyPhysicsBones;
 							cfg.pinMode = PinMode::SmpXml;
+							cfg.layerCouplingMode = cfg.material.layerCouplingMode;
 							cfg.requireClothBones = false;
 							cfg.doubleShellCoupling = cfg.material.doubleShellCoupling;
 							cfg.freeWeightThreshold = smpProfile.freeWeightThreshold;
@@ -834,6 +1060,7 @@ namespace ClothSim
 				cfg.material = *m;
 			cfg.colliderRigName = a_defaultColliderRig;
 			cfg.pinMode = PinMode::AutoBones;
+			cfg.layerCouplingMode = cfg.material.layerCouplingMode;
 			cfg.doubleShellCoupling = cfg.material.doubleShellCoupling;
 			cfg.enableProxyMesh = a_enableProxyMesh;
 			cfg.proxyTargetParticles = a_proxyTargetParticles;
@@ -843,5 +1070,59 @@ namespace ClothSim
 		}
 
 		return false;
+	}
+
+	bool ConfigRegistry::ResolveForSiblingGeometry(
+		RE::BSGeometry* a_geometry,
+		const ResolvedClothConfig& a_leaderCfg,
+		bool a_allowSmpImport,
+		bool a_allowAutoHarvest,
+		ResolvedClothConfig& a_outConfig)
+	{
+		if (!a_geometry)
+			return false;
+		const auto* skin = a_geometry->GetGeometryRuntimeData().skinInstance.get();
+		if (!skin || !skin->skinData || !skin->skinPartition || !skin->bones)
+			return false;
+
+		const std::string shapeName = !a_geometry->name.empty() ? std::string(a_geometry->name.c_str()) : std::string{};
+		const std::string lowerShape = ToLowerCopy(shapeName);
+		if (ContainsCaseInsensitive(lowerShape, "virtualbody") ||
+			ContainsCaseInsensitive(lowerShape, "virtualground") ||
+			(lowerShape.size() >= 3 && lowerShape.ends_with("col"))) {
+			return false;
+		}
+
+		// SMP cloth sibling: must resolve to the exact same XML path and share at least 1 dynamic XML bone
+		if (!a_leaderCfg.smpXmlPath.empty()) {
+			if (!a_allowSmpImport || !smpImporter)
+				return false;
+			const std::string xmlPath = smpImporter->ResolveXmlPathFromGeometry(a_geometry);
+			if (xmlPath.empty() || ToLowerCopy(xmlPath) != ToLowerCopy(a_leaderCfg.smpXmlPath))
+				return false;
+			const uint32_t bc = skin->skinData->GetBoneCount();
+			bool hasDyn = false;
+			for (uint32_t b = 0; b < bc; ++b) {
+				if (auto* bn = skin->bones[b]; bn && !bn->name.empty() &&
+					SmpImporter::MatchesAnyExactBone(bn->name.c_str(), a_leaderCfg.smpDynamicBones)) {
+					hasDyn = true;
+					break;
+				}
+			}
+			if (!hasDyn)
+				return false;
+			a_outConfig = a_leaderCfg;
+			return true;
+		}
+
+		// Non-SMP rule / auto-harvest / custom pin sibling
+		if (a_leaderCfg.pinMode == PinMode::AutoBones || a_leaderCfg.pinMode == PinMode::MaskAndBones || a_leaderCfg.requireClothBones) {
+			if (!HasClothCandidateBones(skin, a_leaderCfg.extraClothBones))
+				return false;
+		} else if (!a_allowAutoHarvest && a_leaderCfg.pinMode != PinMode::PinBones && a_leaderCfg.pinMode != PinMode::TopZ) {
+			return false;
+		}
+		a_outConfig = a_leaderCfg;
+		return true;
 	}
 }

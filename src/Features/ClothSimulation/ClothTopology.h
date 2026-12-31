@@ -23,10 +23,21 @@ namespace ClothSim
 		float4 TetherData;     // x = tetherLength, y = backstopDepth, z = freeWeight, w = windScale
 		float4 BoneWeights;    // 4 normalized bone weights
 		uint32_t BoneIndices[4];
-		uint32_t TetherAnchor;  // activeSimIndex of nearest pinned anchor (or kInvalidSimIndex)
-		uint32_t Pad[3];
+		uint32_t TetherAnchor;    // activeSimIndex of nearest pinned anchor (or kInvalidSimIndex)
+		uint32_t RefNeighborIdx;  // longest tangential 1-ring proxy neighbor (smooth frame)
+		uint32_t ProxyAdjOffset;  // CSR offset into proxyAdjTriBuffer
+		uint32_t ProxyAdjCount;   // incident proxy triangle count
 	};
 	static_assert(sizeof(SimRestParticleGPU) == 96);
+
+	/** @brief Mirrors ClothProxyVertexFrame in ClothCommon.hlsli (smooth per-proxy-vertex frame for upsampling). */
+	struct alignas(16) ProxyVertexFrameGPU
+	{
+		float4 SmoothNormal;    // xyz = unit smooth deformed proxy vertex normal, w = 0
+		float4 DeformQuat;      // xyzw = unit quaternion mapping bind-pose frame -> deformed frame
+		float4 PrevDeformQuat;  // xyzw = unit quaternion for LastFramePos (exact motion vectors)
+	};
+	static_assert(sizeof(ProxyVertexFrameGPU) == 48);
 
 	/** @brief Mirrors ClothRenderVertex in ClothCommon.hlsli (per render vertex, for FinalizeCS). */
 	struct alignas(16) RenderRestVertexGPU
@@ -65,6 +76,32 @@ namespace ClothSim
 	};
 	static_assert(sizeof(SimTriangleGPU) == 16);
 
+	/** @brief Mirrors ClothSignedLayerConstraint in ClothCommon.hlsli (one-sided outer-vs-inner shell separation). */
+	struct alignas(16) SignedLayerConstraintGPU
+	{
+		uint32_t OuterIdx = kInvalidSimIndex;
+		uint32_t InnerTriV0 = kInvalidSimIndex;
+		uint32_t InnerTriV1 = kInvalidSimIndex;
+		uint32_t InnerTriV2 = kInvalidSimIndex;
+		float BaryU = 0.0f;
+		float BaryV = 0.0f;
+		float MinSignedSep = 0.35f;
+		float SignFlip = 1.0f;
+	};
+	static_assert(sizeof(SignedLayerConstraintGPU) == 32);
+
+	/** @brief Auto-fitted 2-tier tapered petticoat / crinoline support profile relative to pelvis bind pose. */
+	struct PetticoatProfile
+	{
+		bool valid = false;
+		float zOffsetTop = -2.0f;
+		float zOffsetMid = -22.0f;
+		float zOffsetHem = -44.0f;
+		float radiusTop = 10.0f;
+		float radiusMid = 14.0f;
+		float radiusHem = 18.0f;
+	};
+
 	/** @brief Mirrors ClothSimParticleState in ClothCommon.hlsli (dynamic per-instance GPU state). */
 	struct alignas(16) SimParticleStateGPU
 	{
@@ -96,6 +133,28 @@ namespace ClothSim
 		uint32_t count = 0;
 	};
 
+	/** @brief Reference back to an owning shape's local bone slot for merged multi-shape cloth palettes. */
+	struct MergedBoneRef
+	{
+		uint16_t shapeIdx = 0;
+		uint16_t localBoneIdx = 0;
+	};
+
+	/** @brief Contiguous vertex slice inside RenderRestVertices / OutputVertices for one merged shape. */
+	struct ShapeRenderSlice
+	{
+		uint32_t vertexOffset = 0;
+		uint32_t vertexCount = 0;
+	};
+
+	/** @brief Lightweight extremal free-cloth sample vertex for exact zero-false-negative CPU capsule culling. */
+	struct CullSampleVertex
+	{
+		float3 posBind{ 0.0f, 0.0f, 0.0f };
+		float4 boneWeights{ 0.0f, 0.0f, 0.0f, 0.0f };
+		uint32_t boneIndices[4]{ 0u, 0u, 0u, 0u };
+	};
+
 	/** @brief Immutable cooked mesh topology, graph-colored constraints, and GPU buffers for a unique (VB, config) pair. */
 	struct CookedTopology
 	{
@@ -107,6 +166,10 @@ namespace ClothSim
 		uint32_t triangleCount = 0;
 		uint32_t clothTriangleCount = 0;
 		uint32_t boneCount = 0;
+		std::vector<MergedBoneRef> mergedBones;
+		std::vector<ShapeRenderSlice> shapeSlices;
+		std::vector<CullSampleVertex> cullSamples;
+		float maxFreeTetherReach = 0.0f;
 		bool usedDynamicMorphData = false;
 		bool usedUvMask = false;
 		bool usedProxyMesh = false;
@@ -115,6 +178,10 @@ namespace ClothSim
 		uint32_t stretchConstraintCount = 0;
 		uint32_t thicknessConstraintCount = 0;
 		uint32_t bendConstraintCount = 0;
+		uint32_t shellCount = 1;
+		uint32_t collapsedSlaveShellCount = 0;
+		uint32_t signedLayerConstraintCount = 0;
+		PetticoatProfile petticoat{};
 
 		std::vector<ColorBatch> stretchBatches;
 		std::vector<ColorBatch> bendBatches;
@@ -134,12 +201,22 @@ namespace ClothSim
 		std::unique_ptr<Buffer> bendBatchBuffer;
 		std::unique_ptr<Buffer> clothTriangleBuffer;
 		std::unique_ptr<Buffer> renderAdjTriBuffer;
+		std::unique_ptr<Buffer> proxyAdjTriBuffer;
+		std::unique_ptr<Buffer> signedLayerConstraintBuffer;
+		std::unique_ptr<Buffer> selfColDataBuffer;
+		float selfColCellSize = 4.0f;
 	};
 
 	/**
 	 * @brief Extracts rest vertices (including BSDynamicTriShape morphs), UV mask channels, triangles,
-	 * welded connected cloth regions, and graph-colored XPBD constraints.
+	 * welded connected cloth regions (including cross-shape boundary seam welding), and graph-colored XPBD constraints.
 	 */
+	std::shared_ptr<CookedTopology> BuildTopologyFromGeometries(
+		const std::vector<RE::BSGeometry*>& a_geometries,
+		ID3D11DeviceContext* a_context,
+		const ResolvedClothConfig& a_config);
+
+	/** @brief Single-shape convenience wrapper around BuildTopologyFromGeometries. */
 	std::shared_ptr<CookedTopology> BuildTopologyFromGeometry(
 		RE::BSGeometry* a_geometry,
 		ID3D11DeviceContext* a_context,

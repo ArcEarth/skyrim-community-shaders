@@ -9,6 +9,7 @@ cbuffer ClothSubstepCB : register(b1)
 };
 
 StructuredBuffer<ClothSimRestParticle> SimRestParticles : register(t0);
+StructuredBuffer<ClothSignedLayerConstraint> LayerConstraints : register(t1);
 RWStructuredBuffer<ClothSimParticleState> Particles : register(u0);
 
 [numthreads(64, 1, 1)]
@@ -73,6 +74,39 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
 	float effMargin = margin * seamFactor;
 	float extMargin = max(effMargin, margin * 0.5);
 	float radiusAtten = 1.0 - overfitFrac * (1.0 - seamFactor);
+
+	// 3b. Soft adaptive petticoat / crinoline support (elastic push-out, no friction stick)
+	float pettiStiff = saturate(ClothPetticoatParams.x);
+	if (pettiStiff > 0.001) {
+		float pettiBlend = saturate(pettiStiff * 0.45) * seamFactor;
+		[unroll]
+		for (uint pc = 0u; pc < 2u; ++pc) {
+			float3 pp0 = ClothPetticoatCapsules[pc].P0Radius0.xyz;
+			float pr0 = ClothPetticoatCapsules[pc].P0Radius0.w;
+			float3 pp1 = ClothPetticoatCapsules[pc].P1Radius1.xyz;
+			float pr1 = ClothPetticoatCapsules[pc].P1Radius1.w;
+			if (pr0 <= 0.01 && pr1 <= 0.01)
+				continue;
+			float3 pseg = pp1 - pp0;
+			float psegLenSq = dot(pseg, pseg);
+			float pt = psegLenSq > 1e-6 ? saturate(dot(pos - pp0, pseg) / psegLenSq) : 0.0;
+			float3 pclosest = pp0 + pseg * pt;
+			float pradius = lerp(pr0, pr1, pt);
+			float3 pdiff = pos - pclosest;
+			float pdistSq = dot(pdiff, pdiff);
+			if (pdistSq < pradius * pradius) {
+				float pdist = sqrt(max(pdistSq, 1e-8));
+				float3 ppush = pdistSq > 1e-8 ? (pdiff / pdist) : float3(0.0, -1.0, 0.0);
+				pos += ppush * ((pradius - pdist) * pettiBlend);
+			}
+		}
+	}
+
+	uint solverFeatureFlags = (uint)round(ClothPetticoatParams.y);
+	bool useAntiTunneling = (solverFeatureFlags & 2u) != 0u;
+	bool useTrapUnwind = (solverFeatureFlags & 4u) != 0u;
+	uint bodyCoreCount = (uint)round(ClothPetticoatParams.w);
+	float3 prevSub = st.PrevSubPos.xyz;
 	[loop]
 	for (uint ci = 0u; ci < capsuleCount; ++ci) {
 		float3 p0 = Capsules[ci].P0Radius0.xyz;
@@ -85,14 +119,65 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
 		float t = segLenSq > 1e-6 ? saturate(dot(pos - p0, seg) / segLenSq) : 0.0;
 		float3 closest = p0 + seg * t;
 		bool isExternal = (selfCapCount > 0u && ci >= selfCapCount);
+		bool isBodyCore = (ci < bodyCoreCount);
 		float radius = isExternal ? (lerp(r0, r1, t) + extMargin) : (lerp(r0, r1, t) * radiusAtten + effMargin);
 
 		float3 diff = pos - closest;
 		float distSq = dot(diff, diff);
 		if (distSq < radius * radius) {
-			float3 pushDir = distSq > 1e-8 ? (diff * rsqrt(distSq)) : float3(0.0, -1.0, 0.0);
+			float3 rawDir = distSq > 1e-8 ? (diff * rsqrt(distSq)) : float3(0.0, -1.0, 0.0);
+			float3 pushDir = rawDir;
+			if (useAntiTunneling && isBodyCore && distSq < (0.45 * radius) * (0.45 * radius)) {
+				float3 targetDiff = subTarget - closest;
+				if (dot(targetDiff, targetDiff) > 4.0) {
+					float3 restDir = normalize(targetDiff);
+					if (dot(rawDir, restDir) < -0.50) {
+						pushDir = ClothSafeNormalize(lerp(rawDir, restDir, 0.55), restDir);
+					}
+				}
+			}
 			pos = closest + pushDir * radius;
 			collided = true;
+		} else if (useAntiTunneling && isBodyCore) {
+			float3 stepVec = pos - prevSub;
+			if (dot(stepVec, stepVec) > 1.0) {
+				float3 midPos = 0.5 * (prevSub + pos);
+				float tMid = segLenSq > 1e-6 ? saturate(dot(midPos - p0, seg) / segLenSq) : 0.0;
+				float3 closestMid = p0 + seg * tMid;
+				if (dot(pos - closestMid, prevSub - closestMid) < 0.0) {
+					float3 midDiff = midPos - closestMid;
+					float coreR = radius * 0.70;
+					if (dot(midDiff, midDiff) < coreR * coreR) {
+						float3 entryDir = ClothSafeNormalize(prevSub - closestMid, float3(0.0, 1.0, 0.0));
+						pos = closestMid + entryDir * radius;
+						collided = true;
+					}
+				}
+			}
+		}
+	}
+
+	// 4a. Opposite-side trap tangential unwind: slides skirt gently around pelvis back to its rest side (velocity-neutral)
+	if (useTrapUnwind && ClothBodyCenter.w > 0.5) {
+		float2 restXY = subTarget.xy - ClothBodyCenter.xy;
+		float2 curXY = pos.xy - ClothBodyCenter.xy;
+		if (dot(restXY, restXY) > 49.0 && subTarget.z < ClothBodyCenter.z + 4.0) {
+			float restLen = sqrt(dot(restXY, restXY));
+			float2 restDirXY = restXY / restLen;
+			float curR = sqrt(max(dot(curXY, curXY), 1e-6));
+			float2 curDirXY = curR > 0.01 ? (curXY / curR) : restDirXY;
+			if (dot(curDirXY, restDirXY) < -0.65) {
+				float crossZ = curDirXY.x * restDirXY.y - curDirXY.y * restDirXY.x;
+				float signT = (crossZ >= 0.0) ? 1.0 : -1.0;
+				float2 tanXY = float2(-curDirXY.y * signT, curDirXY.x * signT);
+				float safeR = max(curR, min(restLen, 10.0));
+				float2 nudgedDir = normalize(curDirXY + tanXY * 0.08);
+				float2 newXY = ClothBodyCenter.xy + nudgedDir * safeR;
+				float2 unwindDelta = newXY - pos.xy;
+				pos.xy = newXY;
+				st.PrevSubPos.xy += unwindDelta;
+				collided = true;
+			}
 		}
 	}
 
@@ -116,9 +201,46 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
 		collided = true;
 	}
 
-	// 6. XPBD velocity update + gentle per-substep contact friction + safety speed clamp
+	// 5b. Velocity-neutral soft one-sided signed layer separation + XPBD velocity update
 	float subDt = max(SolverParams0.y, 1e-4);
 	float3 newVel = (pos - st.PrevSubPos.xyz) / subDt;
+	if (ClothPetticoatParams.z > 0.5) {
+		ClothSignedLayerConstraint lc = LayerConstraints[idx];
+		if (lc.InnerTriV0 < Counts.x && lc.InnerTriV1 < Counts.x && lc.InnerTriV2 < Counts.x) {
+			float3 q0 = Particles[lc.InnerTriV0].Pos.xyz;
+			float3 q1 = Particles[lc.InnerTriV1].Pos.xyz;
+			float3 q2 = Particles[lc.InnerTriV2].Pos.xyz;
+			float w0 = 1.0 - lc.BaryU - lc.BaryV;
+			float3 pInner = w0 * q0 + lc.BaryU * q1 + lc.BaryV * q2;
+			float3 triCross = cross(q1 - q0, q2 - q0);
+			float3 avgTargetN = ClothSafeNormalize(
+				w0 * Particles[lc.InnerTriV0].TargetNormal.xyz +
+				lc.BaryU * Particles[lc.InnerTriV1].TargetNormal.xyz +
+				lc.BaryV * Particles[lc.InnerTriV2].TargetNormal.xyz,
+				float3(0.0, -1.0, 0.0));
+			float3 triN = ClothSafeNormalize(triCross, avgTargetN);
+			float3 baseN = (dot(triCross, triCross) < 1e-6 || dot(triN, avgTargetN) < 0.15)
+				? avgTargetN
+				: ClothSafeNormalize(lerp(triN, avgTargetN, 0.35), avgTargetN);
+			float3 nInner = baseN * lc.SignFlip;
+			float effMinSep = lc.MinSignedSep * seamFactor;
+			float sd = dot(pos - pInner, nInner);
+			if (sd < effMinSep) {
+				float invSubDtSq = 1.0 / (subDt * subDt);
+				float sepGain = st.Pos.w / (st.Pos.w + 0.00008 * invSubDtSq);
+				float pushDist = min((effMinSep - sd) * sepGain, 0.25);
+				pos += nInner * pushDist;
+				float3 vInner = w0 * Particles[lc.InnerTriV0].Vel.xyz + lc.BaryU * Particles[lc.InnerTriV1].Vel.xyz + lc.BaryV * Particles[lc.InnerTriV2].Vel.xyz;
+				float vRelN = dot(newVel - vInner, nInner);
+				if (vRelN < 0.0) {
+					newVel -= nInner * vRelN;
+				}
+				newVel = lerp(newVel, vInner, 0.15);
+			}
+		}
+	}
+
+	// 6. Gentle per-substep contact friction + safety speed clamp
 	if (collided) {
 		float friction = saturate(CollideParams.w);
 		newVel *= exp(-friction * 18.0 * subDt);

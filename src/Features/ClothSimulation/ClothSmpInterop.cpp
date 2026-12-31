@@ -291,6 +291,7 @@ namespace ClothSim
 		struct BoneDefaults
 		{
 			float mass = 0.0f;
+			float inertiaAvg = 5.0f;
 			float linearDamping = 0.5f;
 			float angularDamping = 0.5f;
 			float friction = 0.25f;
@@ -303,6 +304,12 @@ namespace ClothSim
 			float v = 0.0f;
 			if (ParseFloatTagBody(a_block, "mass", v))
 				a_dst.mass = v;
+			float3 inertiaVec{ 0.0f, 0.0f, 0.0f };
+			if (ParseVec3TagAttrs(a_block, "inertia", inertiaVec)) {
+				const float avg = (std::abs(inertiaVec.x) + std::abs(inertiaVec.y) + std::abs(inertiaVec.z)) / 3.0f;
+				if (avg > 0.001f)
+					a_dst.inertiaAvg = avg;
+			}
 			if (ParseFloatTagBody(a_block, "linearDamping", v))
 				a_dst.linearDamping = v;
 			if (ParseFloatTagBody(a_block, "angularDamping", v))
@@ -748,7 +755,7 @@ namespace ClothSim
 			if (!in.is_open())
 				return false;
 			nlohmann::json j = nlohmann::json::parse(in);
-			if (j.value("cacheVersion", 0) != 1)
+			if (j.value("cacheVersion", 0) != 3)
 				return false;
 			if (j.value("sourceSize", uint64_t(0)) != a_expectedSize ||
 				j.value("sourceMtime", int64_t(0)) != a_expectedMtime) {
@@ -769,7 +776,7 @@ namespace ClothSim
 				const auto& m = j["material"];
 				a_outProfile.material.name = m.value("name", a_outProfile.displayName);
 				a_outProfile.material.stretchCompliance = m.value("stretchCompliance", 0.00001f);
-				a_outProfile.material.bendCompliance = m.value("bendCompliance", 0.008f);
+				a_outProfile.material.bendCompliance = m.value("bendCompliance", 0.000015f);
 				a_outProfile.material.damping = m.value("damping", 0.8f);
 				a_outProfile.material.inertiaScale = m.value("inertiaScale", 0.85f);
 				a_outProfile.material.dragCoeff = m.value("dragCoeff", 2.4f);
@@ -799,7 +806,7 @@ namespace ClothSim
 			std::error_code ec;
 			std::filesystem::create_directories(a_cachePath.parent_path(), ec);
 			nlohmann::json j = {
-				{ "cacheVersion", 1 },
+				{ "cacheVersion", 3 },
 				{ "sourceXml", a_profile.sourceXmlPath },
 				{ "sourceSize", a_sourceSize },
 				{ "sourceMtime", a_sourceMtime },
@@ -853,14 +860,19 @@ namespace ClothSim
 		std::unordered_set<std::string> seenDyn;
 		std::unordered_set<std::string> seenKin;
 
+		double sumMass = 0.0;
+		double sumInertia = 0.0;
 		double sumLinDamp = 0.0;
+		double sumAngDamp = 0.0;
 		double sumFriction = 0.0;
 		double sumGravity = 0.0;
 		uint32_t dynStatCount = 0;
 
 		double sumAngRange = 0.0;
 		double sumAngStiff = 0.0;
+		double sumLinStiff = 0.0;
 		uint32_t conCount = 0;
+		uint32_t linStiffCount = 0;
 
 		double sumWtThresh = 0.0;
 		uint32_t wtCount = 0;
@@ -926,22 +938,32 @@ namespace ClothSim
 				if (boneParams.mass > 0.0f) {
 					if (seenDyn.insert(lowerName).second)
 						a_outProfile.dynamicClothBones.push_back(boneName);
-					sumLinDamp += std::clamp(boneParams.linearDamping, 0.0f, 0.98f);
-					sumFriction += std::clamp(boneParams.friction, 0.0f, 0.95f);
-					sumGravity += std::clamp(boneParams.gravityFactor, 0.0f, 2.0f);
+					sumMass += std::clamp(boneParams.mass, 0.01f, 50.0f);
+					sumInertia += std::clamp(boneParams.inertiaAvg, 0.05f, 500.0f);
+					sumLinDamp += std::clamp(boneParams.linearDamping, 0.0f, 0.995f);
+					sumAngDamp += std::clamp(boneParams.angularDamping, 0.0f, 0.995f);
+					sumFriction += std::clamp(boneParams.friction, 0.0f, 1.0f);
+					sumGravity += std::clamp(boneParams.gravityFactor, 0.20f, 1.80f);
 					++dynStatCount;
 				} else {
 					if (seenKin.insert(lowerName).second)
 						a_outProfile.kinematicPinBones.push_back(boneName);
 				}
-			} else if (tag.starts_with("<generic-constraint-default>") || tag.starts_with("<generic-constraint-default ")) {
-				const std::string_view body = findBlockEnd("generic-constraint-default");
+			} else if (tag.starts_with("<generic-constraint-default>") || tag.starts_with("<generic-constraint-default ") ||
+			           tag.starts_with("<generic-constraint ")) {
+				const bool isDefault = tag.starts_with("<generic-constraint-default");
+				const std::string_view body = findBlockEnd(isDefault ? "generic-constraint-default" : "generic-constraint");
 				float3 angLo{ 0.0f, 0.0f, 0.0f };
 				float3 angHi{ 0.0f, 0.0f, 0.0f };
 				float3 angStiff{ 0.0f, 0.0f, 0.0f };
+				float3 linStiff{ 0.0f, 0.0f, 0.0f };
 				const bool hasLo = ParseVec3TagAttrs(body, "angularLowerLimit", angLo);
 				const bool hasHi = ParseVec3TagAttrs(body, "angularUpperLimit", angHi);
 				ParseVec3TagAttrs(body, "angularStiffness", angStiff);
+				if (ParseVec3TagAttrs(body, "linearStiffness", linStiff)) {
+					sumLinStiff += (std::abs(linStiff.x) + std::abs(linStiff.y) + std::abs(linStiff.z)) / 3.0f;
+					++linStiffCount;
+				}
 				if (hasLo && hasHi) {
 					const float rangeX = std::max(0.0f, angHi.x - angLo.x);
 					const float rangeY = std::max(0.0f, angHi.y - angLo.y);
@@ -1000,21 +1022,64 @@ namespace ClothSim
 
 		MaterialPreset mat{};
 		mat.name = "smp_" + ToLowerCopy(a_fullXmlPath.stem().string());
-		if (dynStatCount > 0) {
-			const float avgLinDamp = std::clamp(static_cast<float>(sumLinDamp / dynStatCount), 0.0f, 0.96f);
-			const float avgFriction = std::clamp(static_cast<float>(sumFriction / dynStatCount), 0.05f, 0.80f);
-			const float avgGrav = std::clamp(static_cast<float>(sumGravity / dynStatCount), 0.30f, 1.50f);
-			mat.damping = std::clamp(-std::log(1.0f - avgLinDamp), 0.30f, 4.0f);
-			mat.friction = avgFriction;
-			mat.gravityScale = avgGrav;
+
+		// Grounded heaviness & stiffness mapping calibrated for Skyrim SMP XMLs so outfits don't default to hypersensitive silk
+		const float avgMass = dynStatCount > 0 ? static_cast<float>(sumMass / dynStatCount) : 1.0f;
+		const float avgInertia = dynStatCount > 0 ? static_cast<float>(sumInertia / dynStatCount) : 10.0f;
+		const float avgLinDamp = dynStatCount > 0 ? std::clamp(static_cast<float>(sumLinDamp / dynStatCount), 0.0f, 0.995f) : 0.72f;
+		const float avgAngDamp = dynStatCount > 0 ? std::clamp(static_cast<float>(sumAngDamp / dynStatCount), 0.0f, 0.995f) : 0.72f;
+		const float avgFriction = dynStatCount > 0 ? std::clamp(static_cast<float>(sumFriction / dynStatCount), 0.0f, 1.0f) : 0.35f;
+		const float avgGrav = dynStatCount > 0 ? std::clamp(static_cast<float>(sumGravity / dynStatCount), 0.45f, 1.40f) : 1.0f;
+		const float avgRange = conCount > 0 ? static_cast<float>(sumAngRange / conCount) : 0.55f;
+		const float avgAngStiff = conCount > 0 ? static_cast<float>(sumAngStiff / conCount) : 0.0f;
+		const float avgLinStiff = linStiffCount > 0 ? static_cast<float>(sumLinStiff / linStiffCount) : 0.0f;
+
+		const float dampFactor = std::clamp(0.6f * avgLinDamp + 0.4f * avgAngDamp, 0.0f, 1.0f);
+		const float inertiaFactor = std::clamp((std::log10(std::max(avgInertia, 1.0f)) - 0.3f) / 1.9f, 0.0f, 1.0f);
+		const float massFactor = std::clamp((std::log10(std::max(avgMass, 0.1f)) + 0.5f) / 1.5f, 0.0f, 1.0f);
+		const float rangeStiff = std::clamp(1.0f - (avgRange - 0.12f) / 1.15f, 0.0f, 1.0f);
+		const float springStiff = std::clamp((avgAngStiff * 0.015f) + (avgLinStiff * 0.0005f), 0.0f, 1.0f);
+
+		float heaviness = std::clamp(0.45f * dampFactor + 0.35f * inertiaFactor + 0.20f * massFactor, 0.0f, 1.0f);
+		float stiffness = std::clamp(0.55f * rangeStiff + 0.25f * inertiaFactor + 0.20f * springStiff, 0.0f, 1.0f);
+
+		// Subtle filename/path material cue tiebreaker (user can always fine-tune live in Per-Mesh Config UI)
+		const std::string lowerPath = ToLowerCopy(a_sourceXmlRelPath);
+		const bool heavyCue = ContainsCaseInsensitive(lowerPath, "leather") ||
+		                      ContainsCaseInsensitive(lowerPath, "armor") ||
+		                      ContainsCaseInsensitive(lowerPath, "armour") ||
+		                      ContainsCaseInsensitive(lowerPath, "cloak") ||
+		                      ContainsCaseInsensitive(lowerPath, "cape") ||
+		                      ContainsCaseInsensitive(lowerPath, "coat") ||
+		                      ContainsCaseInsensitive(lowerPath, "plate") ||
+		                      ContainsCaseInsensitive(lowerPath, "tasset") ||
+		                      ContainsCaseInsensitive(lowerPath, "belt") ||
+		                      ContainsCaseInsensitive(lowerPath, "wool");
+		const bool lightCue = ContainsCaseInsensitive(lowerPath, "silk") ||
+		                      ContainsCaseInsensitive(lowerPath, "veil") ||
+		                      ContainsCaseInsensitive(lowerPath, "ribbon") ||
+		                      ContainsCaseInsensitive(lowerPath, "lace") ||
+		                      ContainsCaseInsensitive(lowerPath, "chiffon") ||
+		                      ContainsCaseInsensitive(lowerPath, "tassel") ||
+		                      ContainsCaseInsensitive(lowerPath, "ear");
+		if (heavyCue && !lightCue) {
+			heaviness = std::clamp(heaviness + 0.18f, 0.0f, 1.0f);
+			stiffness = std::clamp(stiffness + 0.15f, 0.0f, 1.0f);
+		} else if (lightCue && !heavyCue) {
+			heaviness = std::clamp(heaviness - 0.18f, 0.0f, 1.0f);
+			stiffness = std::clamp(stiffness - 0.12f, 0.0f, 1.0f);
 		}
-		if (conCount > 0) {
-			const float avgRange = static_cast<float>(sumAngRange / conCount);
-			const float avgStiff = static_cast<float>(sumAngStiff / conCount);
-			// Wider angular range = softer bend compliance; nonzero stiffness adds gentle animDrive
-			mat.bendCompliance = std::clamp(avgRange * 0.018f, 0.002f, 0.03f);
-			mat.animDrive = std::clamp(avgStiff * 0.1f, 0.0f, 12.0f);
-		}
+
+		mat.damping = std::lerp(1.15f, 4.20f, heaviness);
+		mat.dragCoeff = std::lerp(1.30f, 0.55f, heaviness);
+		mat.liftCoeff = std::lerp(0.85f, 0.25f, heaviness);
+		mat.windScale = std::lerp(0.65f, 0.22f, heaviness);
+		mat.inertiaScale = std::lerp(0.75f, 0.45f, heaviness);
+		mat.bendCompliance = std::lerp(0.000080f, 0.000004f, stiffness);
+		mat.animDrive = std::clamp(std::lerp(0.4f, 6.5f, stiffness * stiffness) + std::clamp(avgAngStiff * 0.06f, 0.0f, 4.0f), 0.0f, 12.0f);
+		mat.maxDistScale = std::lerp(1.45f, 0.85f, stiffness);
+		mat.friction = std::clamp(std::max(avgFriction, std::lerp(0.15f, 0.55f, heaviness)), 0.10f, 0.85f);
+		mat.gravityScale = avgGrav;
 		a_outProfile.material = std::move(mat);
 		return true;
 	}

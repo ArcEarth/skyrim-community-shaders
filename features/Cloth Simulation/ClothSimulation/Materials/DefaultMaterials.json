@@ -1,8 +1,8 @@
 {
   "materials": {
     "wool_cape": {
-      "stretchCompliance": 0.00001,
-      "bendCompliance": 0.008,
+      "stretchCompliance": 0.000008,
+      "bendCompliance": 0.000015,
       "damping": 0.8,
       "inertiaScale": 0.85,
       "dragCoeff": 2.4,
@@ -17,8 +17,8 @@
       "doubleShellCoupling": true
     },
     "linen": {
-      "stretchCompliance": 0.00002,
-      "bendCompliance": 0.012,
+      "stretchCompliance": 0.00001,
+      "bendCompliance": 0.00003,
       "damping": 0.7,
       "inertiaScale": 0.88,
       "dragCoeff": 2.8,
@@ -33,8 +33,8 @@
       "doubleShellCoupling": true
     },
     "silk": {
-      "stretchCompliance": 0.000015,
-      "bendCompliance": 0.025,
+      "stretchCompliance": 0.00001,
+      "bendCompliance": 0.00009,
       "damping": 0.5,
       "inertiaScale": 0.92,
       "dragCoeff": 3.4,
@@ -50,7 +50,7 @@
     },
     "leather": {
       "stretchCompliance": 0.000005,
-      "bendCompliance": 0.0025,
+      "bendCompliance": 0.000004,
       "damping": 1.25,
       "inertiaScale": 0.72,
       "dragCoeff": 1.5,
@@ -65,8 +65,8 @@
       "doubleShellCoupling": true
     },
     "heavy_cloak": {
-      "stretchCompliance": 0.000008,
-      "bendCompliance": 0.0045,
+      "stretchCompliance": 0.000006,
+      "bendCompliance": 0.000008,
       "damping": 1.0,
       "inertiaScale": 0.80,
       "dragCoeff": 2.0,

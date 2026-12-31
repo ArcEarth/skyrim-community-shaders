@@ -39,8 +39,8 @@ public:
 		bool DisableSmpOnTakeover = true;
 		bool OverrideMaterialPresets = false;
 		float Damping = 0.8f;
-		float StretchCompliance = 0.00001f;
-		float BendCompliance = 0.008f;
+		float StretchCompliance = 0.000008f;
+		float BendCompliance = 0.000015f;
 		float InertiaScale = 0.85f;
 		float DragCoeff = 2.4f;
 		float LiftCoeff = 1.8f;
@@ -49,6 +49,7 @@ public:
 		float ColliderRadiusScale = 1.04f;
 		float CollisionMargin = 1.0f;
 		float SeamCollisionFade = 6.0f;
+		bool CullCollidersPerCloth = true;
 		bool CollideWithEquippedGear = true;
 		bool CollideWithNearbyActors = true;
 		bool CollideWithEnvironment = true;
@@ -56,7 +57,17 @@ public:
 		bool EnableGameplayForces = true;
 		bool EnableWetnessPhysics = true;
 		bool EnableProxyMesh = true;
-		uint32_t ProxyTargetParticles = 512;
+		uint32_t ProxyTargetParticles = 640;
+		bool MergeSplitEquipmentParts = true;
+		bool SubsteppedInertia = true;
+		bool AntiTunnelingCollision = false;
+		bool OppositeSideTrapUnwind = false;
+		bool EnableSelfCollision = true;
+		bool SelfCollisionPlayerOnly = false;
+		int SelfCollisionOverrideMode = 0;  // 0=Off, 1=Point-Point, 2=Point-Triangle
+		float SelfCollisionThickness = 0.85f;
+		float SelfCollisionFriction = 0.25f;
+		float SelfCollisionStiffness = 0.50f;
 		float BackstopStrength = 0.0f;
 		float Friction = 0.25f;
 	};
@@ -93,8 +104,21 @@ public:
 		float4 EnvPlanes[ClothSim::kMaxEnvPlanes];           // xyz = unit outward normal (actor-local), w = plane offset d
 		float4 ClothForcePosRadius[ClothSim::kMaxForceFields];    // xyz = originLocal, w = radius
 		float4 ClothForceDirStrength[ClothSim::kMaxForceFields];  // xyz = unit dirLocal or 0 for radial, w = strength
+		ClothSim::TaperedCapsuleGPU ClothPetticoatCapsules[2]{};
+		float4 ClothPetticoatParams{ 0.0f, 0.0f, 0.0f, 0.0f };  // x = softStiffness, y = solverFeatureFlags bitmask (1=SubsteppedInertia, 2=AntiTunneling, 4=TrapUnwind), z = hasSignedLayerConstraints (0/1), w = bodyCoreCapsuleCount
+		float4 ClothBodyCenter{ 0.0f, 0.0f, 0.0f, 0.0f };        // xyz = pelvis centerline (actor-local), w = valid (0/1)
+		float4 ClothSelfColParams{ 0.0f, 0.0f, 0.0f, 0.0f };     // x = thickness, y = friction, z = stiffness, w = cellSize
+		uint32_t ClothSelfColCounts[4]{ 0u, 0u, 1u, 0u };        // x = mode (0=off, 1=point, 2=triangle), y = simTriCount, z = substepStride, w = flags
 	};
 	static_assert(sizeof(SimFrameCB) % 16 == 0);
+
+	/** @brief Mirrors ClothSelfColScratch in ClothCommon.hlsli (multi-workgroup Point-Triangle self-collision). */
+	struct alignas(16) SelfColScratchGPU
+	{
+		float4 Pos;
+		float4 Vel;
+	};
+	static_assert(sizeof(SelfColScratchGPU) == 32);
 
 	/** @brief Mirrors ClothSubstepCB in legacy multi-dispatch predict/solve/collide CS (bound at CS b1). */
 	struct alignas(16) SubstepCB
@@ -108,7 +132,9 @@ public:
 
 	struct TopologyCacheKey
 	{
-		const void* vbPtr = nullptr;
+		std::vector<const void*> vbPtrs;
+		uint32_t vertexCount = 0;
+		uint64_t vertexHash = 0;
 		uint64_t configHash = 0;
 		bool operator==(const TopologyCacheKey&) const = default;
 	};
@@ -117,21 +143,35 @@ public:
 	{
 		size_t operator()(const TopologyCacheKey& a_k) const noexcept
 		{
-			const size_t h1 = std::hash<const void*>{}(a_k.vbPtr);
-			const size_t h2 = std::hash<uint64_t>{}(a_k.configHash);
-			return h1 ^ (h2 + 0x9e3779b97f4a7c15ull + (h1 << 6) + (h1 >> 2));
+			size_t h = std::hash<uint64_t>{}(a_k.configHash);
+			h ^= std::hash<uint64_t>{}(a_k.vertexHash ^ (static_cast<uint64_t>(a_k.vertexCount) << 32)) + 0x517cc1b727220a95ull;
+			for (const void* p : a_k.vbPtrs) {
+				h ^= std::hash<const void*>{}(p) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+			}
+			return h;
 		}
+	};
+
+	struct MemberGeometry
+	{
+		RE::NiPointer<RE::BSGeometry> geometry;
+		uint32_t vertexOffset = 0;
+		uint32_t vertexCount = 0;
+		size_t meshKeyHash = 0;
+		bool allowSiblingMerge = true;
+		std::unique_ptr<ConstantBuffer> drawCB;
 	};
 
 	struct ActiveInstance
 	{
-		RE::NiPointer<RE::BSGeometry> geometry;
+		std::vector<MemberGeometry> members;
 		std::shared_ptr<ClothSim::CookedTopology> topology;
 		ClothSim::ResolvedClothConfig config{};
+		ClothSim::MaterialPreset baseMaterial{};
 		ClothSim::ResolvedColliderRig resolvedColliders{};
 		std::unique_ptr<Buffer> particleStateBuffer;
+		std::unique_ptr<Buffer> proxyFrameBuffer;
 		std::unique_ptr<Buffer> outputBuffer;
-		std::unique_ptr<ConstantBuffer> drawCB;
 
 		RE::NiTransform prevRootWorld{};
 		RE::NiTransform curRootWorld{};
@@ -143,6 +183,12 @@ public:
 		float lastSeenTime = 0.0f;
 		float lastCameraDist = 0.0f;
 		float currentBlendScale = 1.0f;
+
+		// Petticoat / crinoline adaptive hem lag state
+		RE::NiPoint3 petticoatSmoothedHem{ 0.0f, 0.0f, 0.0f };
+		bool hasPetticoatState = false;
+		ClothSim::TaperedCapsuleGPU debugPetticoatCapsules[2]{};
+		bool debugPetticoatActive = false;
 
 		// Debug-only snapshot data (populated only while 3D debug overlay is enabled)
 		ClothSim::ColliderRigState debugColliders{};
@@ -205,6 +251,9 @@ public:
 	/** @brief Reloads Data/ClothSimulation JSON configs + masks and recooks active instances. */
 	void ReloadConfigsAndRecook();
 
+	/** @brief Pushes live edits from ConfigRegistry's collider rig into cached ResolvedColliderRig instances without recooking topology. */
+	void SyncLiveColliderRigParams(std::string_view a_rigName);
+
 	/** @brief Receives SKSE messages from hdtSMP64 (FSMP v2.x IMeshOwner startup handshake). */
 	void OnFsmpMessage(SKSE::MessagingInterface::Message* a_msg);
 
@@ -224,12 +273,14 @@ private:
 		bool pausedFrozen = false;
 		bool useFused = false;
 		uint32_t substeps = 0;
+		uint32_t selfColMode = 0;
 		float stretchComp = 0.0f;
 		float bendComp = 0.0f;
 	};
 
 	bool EnsureComputeShaders();
 	void EnsureBoneBufferCapacity(uint32_t a_requiredFloat4s);
+	void EnsureSelfColScratchCapacity(uint32_t a_requiredParticles);
 	void RegisterOrTouchInstance(RE::BSRenderPass* a_pass);
 	void ReadbackDebugParticles(ActiveInstance& a_instance, ID3D11DeviceContext* a_context);
 	void ClearInstances();
@@ -243,19 +294,31 @@ private:
 	std::unique_ptr<ConstantBuffer> substepCB;
 	std::unique_ptr<Buffer> curBonesBuffer;
 	uint32_t boneBufferCapacity = 0;  // capacity in bones (3 * float4 each)
+	std::unique_ptr<Buffer> selfColScratchBuffer;
+	uint32_t selfColScratchCapacity = 0;  // capacity in particles
 	std::vector<float4> scratchBones;
 	std::vector<PreparedFrameSim> preparedSims;
 
 	winrt::com_ptr<ID3D11ComputeShader> simulateFusedCS;
+	winrt::com_ptr<ID3D11ComputeShader> selfCollideTriCS;
+	winrt::com_ptr<ID3D11ComputeShader> selfCollideApplyCS;
 	winrt::com_ptr<ID3D11ComputeShader> skinTargetCS;
 	winrt::com_ptr<ID3D11ComputeShader> predictCS;
 	winrt::com_ptr<ID3D11ComputeShader> solveConstraintsCS;
 	winrt::com_ptr<ID3D11ComputeShader> collideCS;
+	winrt::com_ptr<ID3D11ComputeShader> proxyNormalsCS;
 	winrt::com_ptr<ID3D11ComputeShader> finalizeCS;
+
+	struct InstanceBinding
+	{
+		std::shared_ptr<ActiveInstance> inst;
+		uint32_t memberIdx = 0;
+	};
 
 	std::unordered_map<TopologyCacheKey, std::shared_ptr<ClothSim::CookedTopology>, TopologyCacheKeyHash> topologyCache;
 	std::unordered_map<const RE::NiNode*, ClothSim::ResolvedColliderRig> actorColliderRigs;
-	std::unordered_map<const RE::BSGeometry*, ActiveInstance> activeInstances;
+	std::unordered_map<const RE::BSGeometry*, InstanceBinding> activeInstances;
+	std::vector<std::shared_ptr<ActiveInstance>> uniqueInstances;
 	std::unordered_set<const RE::BSGeometry*> rejectedGeometries;
 
 	ID3D11Buffer* currentDrawCB = nullptr;
@@ -290,10 +353,13 @@ private:
 	uint32_t lastSimulatedCount = 0;
 	uint32_t lastDrawHitCount = 0;
 	uint32_t lastCapsuleCount = 0;
+	uint32_t lastRawCapsuleChecks = 0;
+	uint32_t lastKeptCapsuleChecks = 0;
 	uint32_t lastDispatchCount = 0;
 	uint32_t lastTotalActiveParticles = 0;
 	uint32_t lastTotalConstraints = 0;
 	uint32_t lastTotalFinalizeVerts = 0;
+	uint64_t lastMeshConfigGen = 0;
 	double beginDrawAccumMs = 0.0;
 	float lastBeginDrawMs = 0.0f;
 	double qpcTicksToMs = 0.0;

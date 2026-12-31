@@ -1,4 +1,5 @@
 #include "../ClothSimulation.h"
+#include "ClothMeshConfig.h"
 
 #include "Globals.h"
 #include "I18n/I18n.h"
@@ -288,7 +289,8 @@ namespace
 bool ClothSimulation::IsOverlayVisible() const
 {
 	return loaded && settings.Enabled && simActiveThisFrame &&
-	       (debugShowColliders || debugShowClothWireframe || debugShowTethers || debugShowWindVector);
+	       (debugShowColliders || debugShowClothWireframe || debugShowTethers || debugShowWindVector ||
+	           ClothSim::MeshConfig::GetHighlightKeyHash() != 0);
 }
 
 void ClothSimulation::DrawDebugSection()
@@ -299,12 +301,14 @@ void ClothSimulation::DrawDebugSection()
 
 	section.Hint(T(TKEY("debug_hint"), "Inspect active cloth instances, toggle 3D collider/mesh overlays, and hot-reload JSON configs."));
 
-	const uint32_t activeCount = static_cast<uint32_t>(activeInstances.size());
+	const uint32_t activeCount = static_cast<uint32_t>(uniqueInstances.size());
 	const uint32_t cachedTopologies = static_cast<uint32_t>(topologyCache.size());
-	ImGui::Text(T(TKEY("debug_stats"), "Active: %u | Simulated: %u / %u | Draw hits: %u | Cooked: %u | Capsules: %u"),
-		activeCount, lastSimulatedCount, settings.MaxSimulatedInstances, lastDrawHitCount, cachedTopologies, lastCapsuleCount);
-	if (!activeInstances.empty()) {
-		const auto& sampleRig = activeInstances.begin()->second.debugColliders;
+	const float culledPct = lastRawCapsuleChecks > 0 ? (100.0f * static_cast<float>(lastRawCapsuleChecks - lastKeptCapsuleChecks) / static_cast<float>(lastRawCapsuleChecks)) : 0.0f;
+	ImGui::Text(T(TKEY("debug_stats"), "Active: %u | Simulated: %u / %u | Draw hits: %u | Cooked: %u | Capsules: %u (kept %u/%u, %.0f%% culled)"),
+		activeCount, lastSimulatedCount, settings.MaxSimulatedInstances, lastDrawHitCount, cachedTopologies, lastCapsuleCount,
+		lastKeptCapsuleChecks, lastRawCapsuleChecks, culledPct);
+	if (!uniqueInstances.empty()) {
+		const auto& sampleRig = uniqueInstances.front()->debugColliders;
 		static constexpr const char* kWetLabels[4] = { "Dry", "Rain", "Soaked", "Drying" };
 		const char* wetLabel = kWetLabels[sampleRig.wetnessSource < 4 ? sampleRig.wetnessSource : 0];
 		ImGui::Text(T(TKEY("debug_world_stats"), "World: %u env planes | Water: %s | Wetness: %.0f%% (%s%s) | Forces: %u"),
@@ -410,25 +414,28 @@ void ClothSimulation::DrawDebugSection()
 		ReloadConfigsAndRecook();
 	}
 
-	if (!activeInstances.empty()) {
+	if (!uniqueInstances.empty()) {
 		ImGui::SeparatorText(T(TKEY("debug_instances_header"), "Active Cloth Instances"));
-		for (const auto& [geomPtr, inst] : activeInstances) {
+		for (const auto& instPtr : uniqueInstances) {
+			const auto& inst = *instPtr;
 			if (!inst.topology)
 				continue;
 			const auto& t = *inst.topology;
-			ImGui::BulletText(T(TKEY("debug_instance_detail"), "%s | mat=%s | rig=%s | %.0fu | blend=%.2f"),
-				inst.config.ruleName.c_str(), inst.config.material.name.c_str(),
+			ImGui::BulletText(T(TKEY("debug_instance_detail"), "%s | parts=%zu | mat=%s | rig=%s | %.0fu | blend=%.2f"),
+				inst.config.ruleName.c_str(), inst.members.size(), inst.config.material.name.c_str(),
 				inst.config.colliderRigName.c_str(), inst.lastCameraDist, inst.currentBlendScale);
 			ImGui::Indent();
 			if (t.usedProxyMesh) {
-				ImGui::Text(T(TKEY("debug_instance_proxy_row"), "Proxy: %u -> %u (%u free) | Stretch: %u (%zu col) | Bend: %u (%zu col) | Morph: %s | Mask: %s"),
+				ImGui::Text(T(TKEY("debug_instance_proxy_row"), "Proxy: %u -> %u (%u free) | Stretch: %u (%zu col) | Bend: %u (%zu col) | Shells: %u/%u collapsed | SignedSep: %u | Morph: %s | Mask: %s"),
 					t.originalSimCount, t.activeSimCount, t.freeSimCount, t.stretchConstraintCount, t.stretchBatches.size(),
 					t.bendConstraintCount, t.bendBatches.size(),
+					t.shellCount, t.collapsedSlaveShellCount, t.signedLayerConstraintCount,
 					t.usedDynamicMorphData ? "Yes" : "No", t.usedUvMask ? "Yes" : "No");
 			} else {
-				ImGui::Text(T(TKEY("debug_instance_row"), "Sim: %u (%u free) | Stretch: %u (%zu col) | Bend: %u (%zu col) | Morph: %s | Mask: %s"),
+				ImGui::Text(T(TKEY("debug_instance_row"), "Sim: %u (%u free) | Stretch: %u (%zu col) | Bend: %u (%zu col) | Shells: %u | SignedSep: %u | Morph: %s | Mask: %s"),
 					t.activeSimCount, t.freeSimCount, t.stretchConstraintCount, t.stretchBatches.size(),
 					t.bendConstraintCount, t.bendBatches.size(),
+					t.shellCount, t.signedLayerConstraintCount,
 					t.usedDynamicMorphData ? "Yes" : "No", t.usedUvMask ? "Yes" : "No");
 			}
 			ImGui::Unindent();
@@ -453,17 +460,58 @@ void ClothSimulation::DrawOverlay()
 	if (!dl)
 		return;
 
+	const size_t highlightHash = ClothSim::MeshConfig::GetHighlightKeyHash();
+	bool highlightDrawn = false;
 	std::unordered_set<const void*> drawnColliderActors;
-	for (const auto& [geomPtr, inst] : activeInstances) {
+	for (const auto& instPtr : uniqueInstances) {
+		const auto& inst = *instPtr;
 		if (!inst.simulatedThisFrame || !inst.topology)
 			continue;
 
 		const RE::NiTransform& rootWorld = inst.curRootWorld;
 
+		// 0. Per-Mesh Config selection highlight (matches any merged member!)
+		bool anyMemberHighlighted = false;
+		if (highlightHash != 0) {
+			for (const auto& mem : inst.members) {
+				if (mem.meshKeyHash == highlightHash && mem.geometry) {
+					highlightDrawn = true;
+					anyMemberHighlighted = true;
+					const auto& wb = mem.geometry->worldBound;
+					const float r = std::clamp(wb.radius, 8.0f, 90.0f);
+					const RE::NiPoint3 u{ 1.0f, 0.0f, 0.0f }, v{ 0.0f, 1.0f, 0.0f }, w{ 0.0f, 0.0f, 1.0f };
+					const ImU32 hiCol = IM_COL32(255, 65, 220, 235);
+					DrawRing3D(dl, niCamera, display, wb.center, u, v, r, hiCol, 2.4f, false);
+					DrawRing3D(dl, niCamera, display, wb.center, u, w, r, hiCol, 2.0f, true);
+					DrawRing3D(dl, niCamera, display, wb.center, v, w, r, hiCol, 2.0f, true);
+				}
+			}
+		}
+
+		// 0b. Soft auto-fitted petticoat / crinoline support collider overlay
+		if (inst.debugPetticoatActive && (debugShowColliders || anyMemberHighlighted)) {
+			const float worldScale = std::max(rootWorld.scale, 0.01f);
+			const ImU32 pettiCol = IM_COL32(255, 110, 215, 220);
+			static constexpr const char* kPettiLabels[2] = { "Petticoat Upper", "Petticoat Lower" };
+			for (int pc = 0; pc < 2; ++pc) {
+				const auto& cap = inst.debugPetticoatCapsules[pc];
+				const RE::NiPoint3 p0World = rootWorld * RE::NiPoint3(cap.P0Radius0.x, cap.P0Radius0.y, cap.P0Radius0.z);
+				const RE::NiPoint3 p1World = rootWorld * RE::NiPoint3(cap.P1Radius1.x, cap.P1Radius1.y, cap.P1Radius1.z);
+				DrawTaperedCapsule3D(
+					dl, niCamera, display,
+					p0World, cap.P0Radius0.w * worldScale,
+					p1World, cap.P1Radius1.w * worldScale,
+					0.0f, false,
+					pettiCol, pettiCol,
+					kPettiLabels[pc], debugShowColliderLabels);
+			}
+		}
+
 		// 1. 3D Tapered Body Colliders + Floor Plane Ring (deduplicated per actor)
 		if (debugShowColliders) {
-			const auto* skin = inst.geometry ? inst.geometry->GetGeometryRuntimeData().skinInstance.get() : nullptr;
-			const void* actorKey = (skin && skin->rootParent) ? static_cast<const void*>(skin->rootParent) : static_cast<const void*>(geomPtr);
+			const auto* primaryGeom = !inst.members.empty() ? inst.members.front().geometry.get() : nullptr;
+			const auto* skin = primaryGeom ? primaryGeom->GetGeometryRuntimeData().skinInstance.get() : nullptr;
+			const void* actorKey = (skin && skin->rootParent) ? static_cast<const void*>(skin->rootParent) : static_cast<const void*>(primaryGeom);
 			if (drawnColliderActors.insert(actorKey).second) {
 				const auto& rig = inst.debugColliders;
 				const float worldScale = std::max(rootWorld.scale, 0.01f);
@@ -666,6 +714,21 @@ void ClothSimulation::DrawOverlay()
 					IM_COL32(10, 18, 28, 190), 3.0f);
 				dl->AddText(ImVec2(scr.x - ts.x * 0.5f, scr.y - ts.y * 0.5f), windCol, buf);
 			}
+		}
+	}
+
+	// Highlight selected non-physics mesh before it is activated
+	if (highlightHash != 0 && !highlightDrawn) {
+		float3 c{};
+		float rawR = 0.0f;
+		if (ClothSim::MeshConfig::GetHighlightWorldBounds(c, rawR)) {
+			const RE::NiPoint3 center(c.x, c.y, c.z);
+			const float r = std::clamp(rawR, 8.0f, 90.0f);
+			const RE::NiPoint3 u{ 1.0f, 0.0f, 0.0f }, v{ 0.0f, 1.0f, 0.0f }, w{ 0.0f, 0.0f, 1.0f };
+			const ImU32 hiCol = IM_COL32(255, 65, 220, 235);
+			DrawRing3D(dl, niCamera, display, center, u, v, r, hiCol, 2.4f, false);
+			DrawRing3D(dl, niCamera, display, center, u, w, r, hiCol, 2.0f, true);
+			DrawRing3D(dl, niCamera, display, center, v, w, r, hiCol, 2.0f, true);
 		}
 	}
 }

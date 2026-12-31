@@ -32,6 +32,7 @@ namespace ClothSim
 				ContainsCaseInsensitive(a_boneName, "thigh") ||
 				ContainsCaseInsensitive(a_boneName, "calf") ||
 				ContainsCaseInsensitive(a_boneName, "foot") ||
+				ContainsCaseInsensitive(a_boneName, "toe") ||
 				ContainsCaseInsensitive(a_boneName, "butt")) {
 				return OffsetFrame::Pelvis;
 			}
@@ -40,6 +41,8 @@ namespace ClothSim
 				ContainsCaseInsensitive(a_boneName, "clavicle") ||
 				ContainsCaseInsensitive(a_boneName, "upperarm") ||
 				ContainsCaseInsensitive(a_boneName, "forearm") ||
+				ContainsCaseInsensitive(a_boneName, "hand") ||
+				ContainsCaseInsensitive(a_boneName, "finger") ||
 				ContainsCaseInsensitive(a_boneName, "breast") ||
 				ContainsCaseInsensitive(a_boneName, "head")) {
 				return OffsetFrame::Torso;
@@ -212,7 +215,7 @@ namespace ClothSim
 		ColliderRigDef rig{};
 		rig.name = "cbbe_3ba";
 		rig.floorOffset = 3.5f;
-		// Calibrated 17-capsule volumetric rig measured against CBBE 3BA femalebody_1.nif & XP32 skeleton_female.nif
+		// Calibrated 23-body + 5-gear capsule volumetric rig measured against CBBE 3BA femalebody_1.nif & XP32 skeleton_female.nif
 		rig.capsules = {
 			{ "Pelvis Core", "NPC Pelvis [Pelv]", "NPC Pelvis [Pelv]", 7.5f, 7.5f, { -4.6f, -4.4f, 0.8f }, { 4.6f, -4.4f, 0.8f }, ColliderGroup::Torso },
 			{ "L Hip-Waist", "NPC Pelvis [Pelv]", "NPC Spine1 [Spn1]", 6.9f, 4.9f, { -4.4f, -3.5f, 2.8f }, { -1.8f, 4.2f, 0.0f }, ColliderGroup::Torso },
@@ -228,8 +231,14 @@ namespace ClothSim
 			{ "R Thigh", "NPC R Thigh [RThg]", "NPC R Calf [RClf]", 5.9f, 4.4f, { 0.6f, -1.8f, -1.5f }, { 0.0f, -1.5f, 0.0f }, ColliderGroup::Leg },
 			{ "L Calf", "NPC L Calf [LClf]", "NPC L Foot [Lft ]", 4.2f, 2.9f, { 0.0f, -1.5f, 0.0f }, { 0.0f, 0.0f, 0.0f }, ColliderGroup::Leg },
 			{ "R Calf", "NPC R Calf [RClf]", "NPC R Foot [Rft ]", 4.2f, 2.9f, { 0.0f, -1.5f, 0.0f }, { 0.0f, 0.0f, 0.0f }, ColliderGroup::Leg },
+			{ "L Foot", "NPC L Foot [Lft ]", "NPC L Toe0 [LToe]", 3.0f, 2.6f, { 0.0f, -0.5f, -0.5f }, { 0.0f, 0.5f, -0.5f }, ColliderGroup::Leg },
+			{ "R Foot", "NPC R Foot [Rft ]", "NPC R Toe0 [RToe]", 3.0f, 2.6f, { 0.0f, -0.5f, -0.5f }, { 0.0f, 0.5f, -0.5f }, ColliderGroup::Leg },
 			{ "L Arm", "NPC L UpperArm [LUar]", "NPC L Forearm [LLar]", 3.8f, 3.0f, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, ColliderGroup::Arm },
 			{ "R Arm", "NPC R UpperArm [RUar]", "NPC R Forearm [RLar]", 3.8f, 3.0f, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, ColliderGroup::Arm },
+			{ "L Forearm", "NPC L Forearm [LLar]", "NPC L Hand [LHnd]", 2.9f, 2.1f, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, ColliderGroup::Arm },
+			{ "R Forearm", "NPC R Forearm [RLar]", "NPC R Hand [RHnd]", 2.9f, 2.1f, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, ColliderGroup::Arm },
+			{ "L Hand", "NPC L Hand [LHnd]", "NPC L Finger20 [LF20]", 2.2f, 2.0f, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, ColliderGroup::Arm },
+			{ "R Hand", "NPC R Hand [RHnd]", "NPC R Finger20 [RF20]", 2.2f, 2.0f, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, ColliderGroup::Arm },
 			{ "Head", "NPC Head [Head]", "", 7.2f, 7.2f, { 0.0f, 0.5f, 4.0f }, { 0.0f, 0.0f, 0.0f }, ColliderGroup::Head },
 			{ "Back Weapon", "WeaponBack", "", 4.2f, 3.0f, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, ColliderGroup::Gear, true, true },
 			{ "Back Shield", "ShieldBack", "", 10.0f, 10.0f, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, ColliderGroup::Gear, true, true },
@@ -255,6 +264,8 @@ namespace ClothSim
 		a_outResolved.rightUpperArmBone.reset();
 		a_outResolved.leftThighBone.reset();
 		a_outResolved.rightThighBone.reset();
+		a_outResolved.leftCalfBone.reset();
+		a_outResolved.rightCalfBone.reset();
 		a_outResolved.leftFoot.reset();
 		a_outResolved.rightFoot.reset();
 		a_outResolved.valid = false;
@@ -269,6 +280,7 @@ namespace ClothSim
 
 		a_outResolved.rigName = rig.name;
 		a_outResolved.floorOffset = rig.floorOffset;
+		std::copy_n(rig.groupScales, 5, a_outResolved.groupScales);
 		a_outResolved.capsules.reserve(std::min(rig.capsules.size(), static_cast<size_t>(kMaxBodyCapsules)));
 
 		for (const auto& spec : rig.capsules) {
@@ -299,8 +311,14 @@ namespace ClothSim
 			entry.frameB = ClassifyOffsetFrame(spec.boneB);
 			entry.requireAttached = spec.requireAttached;
 			entry.autoFitAttachment = spec.autoFitAttachment;
+			entry.enabled = spec.enabled;
 			a_outResolved.capsules.push_back(std::move(entry));
 		}
+
+		// Keep body-core capsules (Torso, Leg) strictly first so GPU swept/side-aware collision can slice [0..bodyCoreCapsuleCount)
+		std::stable_sort(a_outResolved.capsules.begin(), a_outResolved.capsules.end(), [](const ResolvedCapsuleBone& a, const ResolvedCapsuleBone& b) {
+			return static_cast<uint8_t>(a.group) < static_cast<uint8_t>(b.group);
+		});
 
 		a_outResolved.pelvisBone.reset(FindBone(a_skinInstance, skeletonRoot, "NPC Pelvis [Pelv]"));
 		a_outResolved.spineBone.reset(FindBone(a_skinInstance, skeletonRoot, "NPC Spine [Spn0]"));
@@ -310,6 +328,8 @@ namespace ClothSim
 		a_outResolved.rightUpperArmBone.reset(FindBone(a_skinInstance, skeletonRoot, "NPC R UpperArm [RUar]"));
 		a_outResolved.leftThighBone.reset(FindBone(a_skinInstance, skeletonRoot, "NPC L Thigh [LThg]"));
 		a_outResolved.rightThighBone.reset(FindBone(a_skinInstance, skeletonRoot, "NPC R Thigh [RThg]"));
+		a_outResolved.leftCalfBone.reset(FindBone(a_skinInstance, skeletonRoot, "NPC L Calf [LClf]"));
+		a_outResolved.rightCalfBone.reset(FindBone(a_skinInstance, skeletonRoot, "NPC R Calf [RClf]"));
 		a_outResolved.leftFoot.reset(FindBone(a_skinInstance, skeletonRoot, "NPC L Foot [Lft ]"));
 		a_outResolved.rightFoot.reset(FindBone(a_skinInstance, skeletonRoot, "NPC R Foot [Rft ]"));
 		a_outResolved.valid = true;
@@ -329,6 +349,8 @@ namespace ClothSim
 		bool a_includeEquippedGear)
 	{
 		a_outState.capsuleCount = 0;
+		a_outState.bodyCoreCapsuleCount = 0;
+		a_outState.bodyCenterLocal = { 0.0f, 0.0f, 0.0f, 0.0f };
 		a_outState.floorLocalZ = -100.0f;
 
 		if (!a_resolved.valid)
@@ -359,7 +381,7 @@ namespace ClothSim
 		for (const auto& entry : a_resolved.capsules) {
 			if (a_outState.capsuleCount >= kMaxBodyCapsules)
 				break;
-			if (!entry.boneA)
+			if (!entry.enabled || !entry.boneA)
 				continue;
 
 			RE::NiPoint3 p0{};
@@ -397,14 +419,23 @@ namespace ClothSim
 				p1 = entry.boneB ? toLocal(entry.boneB.get(), entry.offsetB, entry.frameB) : p0;
 			}
 
-			const float r0 = std::max(entry.radiusA * scale, 0.25f);
-			const float r1 = std::max(entry.radiusB * scale, 0.25f);
+			const uint8_t grpIdx = static_cast<uint8_t>(entry.group);
+			const float grpScale = (grpIdx < 5) ? std::clamp(a_resolved.groupScales[grpIdx], 0.25f, 2.5f) : 1.0f;
+			const float r0 = std::max(entry.radiusA * scale * grpScale, 0.25f);
+			const float r1 = std::max(entry.radiusB * scale * grpScale, 0.25f);
 
 			const uint32_t outIdx = a_outState.capsuleCount++;
 			a_outState.capsules[outIdx].P0Radius0 = { p0.x, p0.y, p0.z, r0 };
 			a_outState.capsules[outIdx].P1Radius1 = { p1.x, p1.y, p1.z, r1 };
 			a_outState.debugMeta[outIdx].label = entry.label;
 			a_outState.debugMeta[outIdx].group = entry.group;
+			if (entry.group == ColliderGroup::Torso)
+				++a_outState.bodyCoreCapsuleCount;
+		}
+
+		if (a_resolved.pelvisBone) {
+			const RE::NiPoint3 pelvisLocal = a_invRootWorld * a_resolved.pelvisBone->world.translate;
+			a_outState.bodyCenterLocal = { pelvisLocal.x, pelvisLocal.y, pelvisLocal.z, 1.0f };
 		}
 
 		float minFootZ = FLT_MAX;
@@ -418,6 +449,7 @@ namespace ClothSim
 		}
 		if (minFootZ < FLT_MAX)
 			a_outState.floorLocalZ = minFootZ - std::max(a_resolved.floorOffset, 0.0f);
+		a_outState.selfCapsuleCount = a_outState.capsuleCount;
 	}
 
 	void EvaluateBodyColliderRig(

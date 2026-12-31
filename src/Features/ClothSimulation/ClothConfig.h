@@ -24,12 +24,26 @@ namespace ClothSim
 		SmpXml = 5         // Exact dynamic (mass>0) vs kinematic (mass<=0) bones extracted from runtime HDT-SMP XML
 	};
 
+	enum class LayerCouplingMode : uint8_t
+	{
+		AutoUnifiedProxy = 0,  // Collapse overlapping/back-lining shells onto one shared driver cage (zero clipping)
+		SignedSeparation = 1,  // Simulate shells independently with one-sided signed push-out constraints
+		Independent = 2        // Legacy separate shell simulation
+	};
+
+	enum class SelfCollisionMode : uint8_t
+	{
+		Off = 0,           // Disabled (fastest)
+		PointPoint = 1,    // Fast LDS sphere-sphere self-collision inside fused solver
+		PointTriangle = 2  // Accurate multi-workgroup cooperative tiled point-triangle self-collision
+	};
+
 	/** @brief Material preset loaded from Data/ClothSimulation/Materials/*.json. */
 	struct MaterialPreset
 	{
 		std::string name = "wool_cape";
-		float stretchCompliance = 0.00001f;
-		float bendCompliance = 0.008f;
+		float stretchCompliance = 0.000008f;
+		float bendCompliance = 0.000015f;
 		float damping = 0.8f;
 		float inertiaScale = 0.85f;
 		float dragCoeff = 2.4f;
@@ -42,6 +56,13 @@ namespace ClothSim
 		float tetherSlack = 0.08f;
 		float backstopStrength = 0.0f;
 		bool doubleShellCoupling = true;
+		LayerCouplingMode layerCouplingMode = LayerCouplingMode::AutoUnifiedProxy;
+		float petticoatStrength = 0.0f;
+		float petticoatFullness = 1.0f;
+		SelfCollisionMode selfCollisionMode = SelfCollisionMode::Off;
+		float selfCollisionThickness = 0.85f;
+		float selfCollisionFriction = 0.25f;
+		float selfCollisionStiffness = 0.50f;
 	};
 
 	/** @brief CPU-sampled 4-channel Chaos-style cloth mask texture (R=free/maxDist, G=backstop, B=stiffness, A=wind). */
@@ -71,6 +92,8 @@ namespace ClothSim
 		std::string materialName = "wool_cape";
 		std::string colliderRigName;  // Empty = use global active collider preset
 		std::string maskTexturePath;  // Relative to Data/ (DDS or PNG)
+		std::string selfCollisionMaskPath;  // Optional UE-style SelfCollisionSubset UV mask (R channel)
+		float selfCollisionSeamFade = 4.0f;
 
 		PinMode pinMode = PinMode::AutoBones;
 		bool requireClothBones = true;
@@ -94,17 +117,22 @@ namespace ClothSim
 		std::string ruleName;
 		MaterialPreset material{};
 		std::string colliderRigName;
+		std::string maskPath;
 		std::shared_ptr<UvMaskTexture> maskTexture;
+		std::string selfCollisionMaskPath;
+		std::shared_ptr<UvMaskTexture> selfCollisionMaskTexture;
+		float selfCollisionSeamFade = 4.0f;
 		std::vector<std::string> extraClothBones;
 		std::vector<std::string> pinBones;
 		std::vector<std::string> smpDynamicBones;
 		std::string smpXmlPath;
 		bool smpHasBodyPhysicsBones = false;
 		PinMode pinMode = PinMode::AutoBones;
+		LayerCouplingMode layerCouplingMode = LayerCouplingMode::AutoUnifiedProxy;
 		bool requireClothBones = true;
 		bool doubleShellCoupling = true;
 		bool enableProxyMesh = true;
-		uint32_t proxyTargetParticles = 512;
+		uint32_t proxyTargetParticles = 640;
 		float freeWeightThreshold = 0.05f;
 		float pinBoneThreshold = 0.20f;
 		uint32_t minClusterSize = 12;
@@ -113,6 +141,9 @@ namespace ClothSim
 		float backstopDepthScale = 1.0f;
 		uint64_t cookConfigHash = 0;
 	};
+
+	/** @brief Computes the topology cook-cache hash for a resolved cloth configuration. */
+	uint64_t ComputeCookConfigHash(const ResolvedClothConfig& a_cfg, std::string_view a_maskPath);
 
 	/** @brief Central registry for Data/ClothSimulation/{Materials,Colliders,Equipment} JSON configs and UV mask cache. */
 	class ConfigRegistry
@@ -129,9 +160,21 @@ namespace ClothSim
 			uint32_t a_proxyTargetParticles,
 			ResolvedClothConfig& a_outConfig);
 
+		/** @brief Fast check whether a sibling BSGeometry belongs to the same split cloth outfit as a_leaderCfg. */
+		bool ResolveForSiblingGeometry(
+			RE::BSGeometry* a_geometry,
+			const ResolvedClothConfig& a_leaderCfg,
+			bool a_allowSmpImport,
+			bool a_allowAutoHarvest,
+			ResolvedClothConfig& a_outConfig);
+
 		void SetSmpImporter(SmpImporter* a_importer) { smpImporter = a_importer; }
 
 		const ColliderRigDef* GetColliderRig(std::string_view a_name) const;
+		ColliderRigDef* GetMutableColliderRig(std::string_view a_name);
+		const ColliderRigDef* GetBaseColliderRig(std::string_view a_name) const;
+		bool SaveColliderOverrides() const;
+		void ResetColliderRigOverrides(std::string_view a_name);
 		const MaterialPreset* GetMaterial(std::string_view a_name) const;
 
 		const std::vector<std::string>& GetColliderRigNames() const { return colliderRigNames; }
@@ -143,6 +186,7 @@ namespace ClothSim
 		void RegisterBuiltInDefaults();
 		void LoadMaterialsFromDir(const std::filesystem::path& a_dir);
 		void LoadCollidersFromDir(const std::filesystem::path& a_dir);
+		void LoadColliderOverrides();
 		void LoadEquipmentFromDir(const std::filesystem::path& a_dir);
 		std::shared_ptr<UvMaskTexture> LoadOrGetMask(const std::string& a_relPath);
 
@@ -150,6 +194,7 @@ namespace ClothSim
 
 		std::unordered_map<std::string, MaterialPreset> materials;
 		std::unordered_map<std::string, ColliderRigDef> colliderRigs;
+		std::unordered_map<std::string, ColliderRigDef> baseColliderRigs;
 		std::vector<EquipmentRule> equipmentRules;
 		std::unordered_map<std::string, std::shared_ptr<UvMaskTexture>> maskCache;
 
