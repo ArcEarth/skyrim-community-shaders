@@ -28,10 +28,10 @@ namespace SceneRenderer::Api
  * @brief GPU-driven Chaos Cloth-inspired Substepped XPBD cloth and hair simulation feature (ORG/DCLF).
  *
  * Game-thread discovery and simulation preparation run inside DCLF's ShadingFieldCapture callback,
- * publishing per-object slice rows (`cloth-slices`, t67) and an immutable ClothSim::FramePacket.
+ * publishing per-object slice rows (`cloth-slices`, t24) and an immutable ClothSim::FramePacket.
  * GPU compute passes (ClothSimulationPasses) execute in DCLF's `shadow` epoch before shadow maps,
  * Z-prepass, G-buffer, forward, reflection, and first-person draws, writing the shared
- * ClothOutputVertices arena buffer (`cs.cloth.output-vertices`, t66).
+ * ClothOutputVertices arena buffer (`cs.cloth.output-vertices`, t16).
  */
 struct ClothSimulation : OverlayFeature
 {

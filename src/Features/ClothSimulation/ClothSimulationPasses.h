@@ -83,7 +83,7 @@ namespace ClothSim
 /**
  * @brief Render-graph resources and compute solver passes for GPU XPBD ClothSimulation.
  *
- * Publishes the shared ClothOutputVertices arena buffer (`cs.cloth.output-vertices`, bound at t66)
+ * Publishes the shared ClothOutputVertices arena buffer (`cs.cloth.output-vertices`, bound at t16)
  * and executes all cloth compute passes (Fused LDS XPBD -> optional Point-Triangle self-collision ->
  * optional smooth proxy frame normals -> FinalizeTBN) in DCLF's `shadow` epoch so shadow maps,
  * Z-prepass, G-buffer, forward, reflection, and first-person draws all consume identical positions.

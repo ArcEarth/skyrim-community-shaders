@@ -5,8 +5,8 @@
 
 // Per-object vertex shader binding for GPU-simulated cloth/hair meshes on DCLF/ORG.
 // World scene draws (DCLF_BINDLESS without LIGHTING_ORG) read slice metadata from the
-// cloth-slices FrameRowSet (t67, indexed by DCLFShading[DCLFObjectIndex].ClothSlice) and
-// deformed vertices from the shared ClothOutputVertices arena buffer (t66).
+// cloth-slices FrameRowSet (t24, indexed by DCLFShading[DCLFObjectIndex].ClothSlice) and
+// deformed vertices from the shared ClothOutputVertices arena buffer (t16).
 // Menu views (LIGHTING_ORG) and non-bindless builds safely no-op.
 namespace ClothSim
 {
@@ -21,8 +21,8 @@ namespace ClothSim
 	};
 
 #if defined(DCLF_BINDLESS) && !defined(LIGHTING_ORG)
-	StructuredBuffer<ClothOutputVertex> OutputVertices : register(t66);
-	StructuredBuffer<ClothSliceRow> Slices : register(t67);
+	StructuredBuffer<ClothOutputVertex> OutputVertices : register(t16);
+	StructuredBuffer<ClothSliceRow> Slices : register(t24);
 
 	ClothSliceRow GetSlice(uint a_objectIndex)
 	{

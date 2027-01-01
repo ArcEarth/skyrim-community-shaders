@@ -1,6 +1,6 @@
 // Cloth Simulation's DCLF integration:
-// - Publishes the shared ClothOutputVertices arena buffer at t66 (depth/shadow/colour/forward/faces).
-// - Publishes per-object ClothSliceRow metadata at t67 (FrameRowSet, vertex-stage readable) referenced
+// - Publishes the shared ClothOutputVertices arena buffer at t16 (depth/shadow/colour/forward/faces).
+// - Publishes per-object ClothSliceRow metadata at t24 (FrameRowSet, vertex-stage readable) referenced
 //   by ShadingRowField::ClothSlice (reuses BindlessShading's padding word; zero struct growth).
 // - Captures active cloth geometries and simulation packets on the game thread in CaptureCloth.
 // - Schedules `cloth.simulate` in DCLF's `shadow` epoch so shadows, depth, colour, and forward match.
@@ -39,8 +39,8 @@ namespace DCLF::Integrations::ClothSimulation
 		using FeatureT = ::ClothSimulation;
 		using SliceRow = FeatureT::SliceRow;
 
-		constexpr std::uint32_t kOutputVerticesRegister = 66;
-		constexpr std::uint32_t kSlicesRegister = 67;
+		constexpr std::uint32_t kOutputVerticesRegister = 16;
+		constexpr std::uint32_t kSlicesRegister = 24;
 
 		struct RowTableInput
 		{
