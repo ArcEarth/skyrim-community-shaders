@@ -185,12 +185,11 @@ namespace DCLF::Integrations::ExtendedTranslucency
 			const auto* alphaProp = geomData.alphaProperty && geomData.alphaProperty->GetRTTI() == globals::rtti::NiAlphaPropertyRTTI.get() ?
 			                            static_cast<const RE::NiAlphaProperty*>(geomData.alphaProperty.get()) :  // lifetime-ok: live property checked by RTTI
 			                            nullptr;
-			const auto* lightProp = geomData.shaderProperty && geomData.shaderProperty->GetRTTI() == globals::rtti::BSLightingShaderPropertyRTTI.get() ?
-			                            static_cast<const RE::BSLightingShaderProperty*>(geomData.shaderProperty.get()) :  // lifetime-ok: live property checked by RTTI
-			                            nullptr;
+			const auto* lightProp = geomData.shaderProperty ? netimmerse_cast<const RE::BSLightingShaderProperty*>(geomData.shaderProperty.get()) : nullptr;  // lifetime-ok: live property checked by netimmerse_cast
+			if (!lightProp)
+				return row;
 
-			const bool hasAlpha = (lightProp && lightProp->alpha < 0.999f) ||
-			                      (alphaProp && alphaProp->GetAlphaBlending());
+			const bool hasAlpha = lightProp->alpha < 0.999f || (alphaProp && alphaProp->GetAlphaBlending());
 			if (!hasAlpha)
 				return row;
 
