@@ -283,6 +283,7 @@ namespace SceneRenderer::Direct::detail
 		std::vector<FaceTargets<Target>> faces;                              // the depth site's
 		Api::OitMode oitMode = Api::OitMode::Off;
 		std::array<Target, 3> oitColours{};                                  // WBOIT MRT targets (accumFront, accumAll, revealage)
+		Target oitDepth{};                                                   // Pre-water opaque depth (kPOST_ZPREPASS_COPY), bound read-only for OIT capture
 	};
 	using SiteTargets = TargetsOf<Attachment>;
 

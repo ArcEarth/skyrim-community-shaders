@@ -46,6 +46,7 @@ WBOITResult WBOITCapture(float4 color, int2 screenAddress, float depth, uint fla
 	float weight = WBOITComputeWeight(a, depth);
 
 	float waterDepth = OITWaterDepthTexture.Load(int3(screenAddress, 0));
+	waterDepth = waterDepth > 0.0 ? waterDepth : 1.0;
 	bool frontOfWater = depth <= waterDepth;
 	float writeDepth = (flags & OIT_FLAGS_DEPTH_WRITE) != 0u ? depth : 1.0;
 

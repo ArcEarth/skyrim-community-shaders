@@ -23,10 +23,11 @@ namespace SceneRenderer::Api
 		Visualize = 3,  // Per-pixel linked list layer-count heatmap
 	};
 
-	/** @brief Declared WBOIT MRT views resolved by ForwardSite during recording. */
+	/** @brief Declared WBOIT MRT views and pre-water depth resolved by ForwardSite during recording. */
 	struct OitForwardTokens
 	{
 		std::array<org::DeclaredViewToken, 3> colours{};
+		org::DeclaredViewToken preWaterDepth{};
 		bool hasWaterDepthCopy = false;
 	};
 

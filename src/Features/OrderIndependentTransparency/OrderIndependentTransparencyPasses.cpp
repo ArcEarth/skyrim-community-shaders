@@ -626,6 +626,8 @@ void OrderIndependentTransparencyPasses::DeclareForwardOitResources(org::PassBui
 		return;
 	a_builder.ShaderResource(org::ResourceResolverAndRange(*impl->waterDepthCopy->Versioned()));
 	a_out.hasWaterDepthCopy = true;
+	if (const auto preWaterDepth = FrameAnchors::EngineTexture(FrameAnchors::Depth(RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY)))
+		a_out.preWaterDepth = a_builder.DepthRead(preWaterDepth).View();
 	if (a_mode == OitMode::Blended) {
 		a_out.colours[0] = a_builder.RenderTarget(org::ResourceResolverAndRange(*impl->accumFront->Versioned())).View();
 		a_out.colours[1] = a_builder.RenderTarget(org::ResourceResolverAndRange(*impl->accumAll->Versioned())).View();

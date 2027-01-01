@@ -135,6 +135,7 @@ namespace SceneRenderer::Direct
 				targets.oitMode = tokens.oitMode;
 				for (std::size_t i = 0; i < targets.oitColours.size(); ++i)
 					targets.oitColours[i] = one(tokens.oitColours[i]);
+				targets.oitDepth = one(tokens.oitDepth);
 				for (std::size_t i = 0; i < targets.colours.size(); ++i)
 					if ((a_prepared.noTarget >> i) & 1u)
 						targets.colours[i] = {};
@@ -259,6 +260,7 @@ namespace SceneRenderer::Direct
 							hooks.declareForward(a_builder, oitMode, oitTokens);
 						a_targets.oitMode = oitMode;
 						a_targets.oitColours = oitTokens.colours;
+						a_targets.oitDepth = oitTokens.preWaterDepth;
 					}
 				};
 			else
@@ -270,6 +272,7 @@ namespace SceneRenderer::Direct
 							hooks.declareForward(a_builder, oitMode, oitTokens);
 						a_targets.oitMode = oitMode;
 						a_targets.oitColours = oitTokens.colours;
+						a_targets.oitDepth = oitTokens.preWaterDepth;
 					}
 				};
 			return std::make_shared<SitePass>(Site::Forward, ForwardColours(main), main.nativeDepth, std::move(reads), detail::SitePart::Whole, oitMode);

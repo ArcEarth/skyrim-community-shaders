@@ -549,8 +549,11 @@ namespace SceneRenderer::Direct::detail
 				const rhi::GlobalBarrier full = rhi::FullMemoryBarrier();
 				a_list.Barriers({ {}, {}, { &full, 1 } });
 			}
+			const Attachment& oitDepth = a_targets.oitDepth.resource.valid() ? a_targets.oitDepth : a_targets.depth;
+			const bool oitDepthReadOnly = a_targets.oitDepth.resource.valid();
 			if (oitMode == Api::OitMode::Blended) {
-				SiteRendering pass("DCLF direct forward (WBOIT)", a_targets.oitColours, a_targets.depth, MainArea(a_run));
+				SiteRendering pass("DCLF direct forward (WBOIT)", a_targets.oitColours, oitDepth, MainArea(a_run));
+				pass.depth.readOnly = oitDepthReadOnly;
 				pass.colours[0].loadOp = rhi::LoadOp::Clear;
 				pass.colours[0].clear.type = rhi::ClearValueType::Color;
 				pass.colours[0].clear.rgba[0] = pass.colours[0].clear.rgba[1] = pass.colours[0].clear.rgba[2] = pass.colours[0].clear.rgba[3] = 0.0f;
@@ -572,7 +575,9 @@ namespace SceneRenderer::Direct::detail
 				}
 				a_list.EndPass();
 			} else if (!oitDraws.empty()) {
-				a_list.BeginPass(SiteRendering("DCLF direct forward (PPLL)", {}, a_targets.depth, MainArea(a_run)).begin);
+				SiteRendering pass("DCLF direct forward (PPLL)", {}, oitDepth, MainArea(a_run));
+				pass.depth.readOnly = oitDepthReadOnly;
+				a_list.BeginPass(pass.begin);
 				RecordContext context{ a_list, *slot.set, ViewType::Forward, Site::Forward, false, a_run.bindings, slot.counters };
 				context.oitPass = true;
 				if (BeginList(context))
