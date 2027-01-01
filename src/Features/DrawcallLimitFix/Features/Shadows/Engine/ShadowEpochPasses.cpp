@@ -234,6 +234,8 @@ namespace SceneRenderer::Draws
 			Draws::DeclarePayloadReads(a_builder);
 			// The sun's window-clip casters read their view's clip texture by the index in its view block.
 			(void)Extensions::DeclareGraphTextures(a_builder, Extensions::SunCasters().clipIds);
+			// Depth/vertex frame textures (e.g. Cloth Simulation output vertices) read by shadow vertex stages.
+			(void)Extensions::DeclareGraphTextures(a_builder, Extensions::DepthGraphTextureIds());
 			return bindings;
 		}
 

@@ -13,6 +13,7 @@
 #include "EngineFix.h"
 #include "EnginePorts/ForeignHooks/ForeignHooks.h"
 #include "EngineZones.h"
+#include "Features/ClothSimulation.h"
 #include "Features/DrawcallLimitFix.h"
 #include "Features/GraphicsAPI.h"
 #include "Features/RenderDoc.h"
@@ -330,6 +331,9 @@ bool Load()
 
 	auto messaging = SKSE::GetMessagingInterface();
 	messaging->RegisterListener("SKSE", MessageHandler);
+	messaging->RegisterListener("hdtSMP64", [](SKSE::MessagingInterface::Message* a_msg) {
+		globals::features::clothSimulation.OnFsmpMessage(a_msg);
+	});
 
 	globals::OnInit();
 	globals::ReInit();

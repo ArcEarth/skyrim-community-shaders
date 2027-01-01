@@ -6,6 +6,7 @@
 #include "Features/AtmosphericOptics.h"
 #include "Features/CSEditor.h"
 #include "Features/CameraLatencyFix.h"
+#include "Features/ClothSimulation.h"
 #include "Features/CloudShadows.h"
 #include "Features/DeveloperTools.h"
 #include "Features/DrawcallLimitFix.h"
@@ -241,6 +242,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::ibl,
 		&globals::features::extendedTranslucency,
 		&globals::features::orderIndependentTransparency,
+		&globals::features::clothSimulation,
 		&globals::features::upscaling,
 		&globals::features::developerTools,
 		&globals::features::graphicsAPI,

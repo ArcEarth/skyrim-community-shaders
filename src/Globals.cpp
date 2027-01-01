@@ -6,6 +6,7 @@
 #include "Features/AtmosphericOptics.h"
 #include "Features/CSEditor.h"
 #include "Features/CameraLatencyFix.h"
+#include "Features/ClothSimulation.h"
 #include "Features/CloudShadows.h"
 #include "Features/DeveloperTools.h"
 #include "Features/DrawcallLimitFix.h"
@@ -133,6 +134,7 @@ namespace globals
 		PostProcessing postProcessing{};
 		ProceduralAurora proceduralAurora{};
 		AtmosphericOptics atmosphericOptics{};
+		ClothSimulation clothSimulation{};
 	}
 
 	namespace game

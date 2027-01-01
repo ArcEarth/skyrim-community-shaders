@@ -204,6 +204,7 @@ namespace SceneRenderer::Direct
 					ids[f] = target(*main.scene);
 			return std::make_shared<SitePass>(Site::Depth, std::move(ids), main.nativeDepth,
 				[resources = a_context.Main(), hosted = std::move(hosted), cubes = std::move(cubes)](org::PassBuilder& a_builder, SiteTokens& a_targets) {
+					Extensions::DeclareGraphTextures(a_builder, Extensions::DepthGraphTextureIds());
 					DeclareFrameReads(a_builder, *resources);
 					for (const auto& cube : cubes) {
 						const auto& traits = *cube.resources->traits;

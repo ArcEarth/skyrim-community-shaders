@@ -53,7 +53,7 @@ VS_OUTPUT DCLFPulledVertex(uint index, uint a_instance)
 	const VS_INPUT input = DCLFPulledInput(index, DCLFSequenceStream(sequence, 0), DCLFSequenceStream(sequence, 1));
 
 	DCLFVertexObjectStatics();
-#	if defined(TREE_WIND_VS) || defined(EXTENDED_TRANSLUCENCY_VS)
+#	if defined(TREE_WIND_VS) || defined(EXTENDED_TRANSLUCENCY_VS) || defined(CLOTH_SIM_VS)
 	DCLFVertexIndex = index;
 #	endif
 	VS_OUTPUT vsout = DCLFShade(input);
@@ -150,7 +150,7 @@ VS_OUTPUT main(uint index : SV_VertexID)
 {
 	DCLFDrawVertexLayout = DCLFPushedVertexLayout();
 	const DCLFStream first = { DCLFVertexBuffer.xy, DCLFVertexStride }, second = { DCLFStreamBuffer.xy, DCLFStreamStride };
-#	if defined(TREE_WIND_VS) || defined(EXTENDED_TRANSLUCENCY_VS)
+#	if defined(TREE_WIND_VS) || defined(EXTENDED_TRANSLUCENCY_VS) || defined(CLOTH_SIM_VS)
 	DCLFVertexIndex = index;
 #	endif
 	DCLFVertexObjectStatics();

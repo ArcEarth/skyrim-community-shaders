@@ -343,7 +343,12 @@ bool DCLFTreeLodWindOf(uint a_object)
 }
 #	endif
 
-#	if defined(TREE_WIND_VS) || defined(EXTENDED_TRANSLUCENCY_VS)
+#	if defined(CLOTH_SIM) && defined(SKINNED) && !defined(EYE) && defined(DCLF_BINDLESS) && !defined(LIGHTING_ORG)
+#		define CLOTH_SIM_VS
+#		include "ClothSimulation/ClothVS.hlsli"
+#	endif
+
+#	if defined(TREE_WIND_VS) || defined(EXTENDED_TRANSLUCENCY_VS) || defined(CLOTH_SIM_VS)
 static uint DCLFVertexIndex;
 #	endif
 
@@ -422,6 +427,22 @@ VS_OUTPUT DCLFShade(VS_INPUT input)
 #		endif
 	precise float4 worldPosition = float4(mul(inputPosition, transpose(worldMatrix)), 1);
 
+#		if defined(CLOTH_SIM_VS)
+	float clothBlend = 0.0;
+	ClothOutputVertex clothVert = (ClothOutputVertex)0;
+	ClothSim::ClothSliceRow clothSlice = ClothSim::GetSlice(DCLFObjectIndex);
+	if (ClothSim::IsActive(clothSlice)) {
+		clothVert = ClothSim::FetchVertex(clothSlice, DCLFVertexIndex);
+		clothBlend = saturate(clothVert.PosLocal.w * clothSlice.BlendScale);
+		if (clothBlend > 0.0) {
+			precise float3 clothWorldPos = ClothSim::TransformLocalToCameraWS(clothSlice.RootToWorld, clothVert.PosLocal.xyz, BonesPivot);
+			precise float3 clothPrevWorldPos = ClothSim::TransformLocalToCameraWS(clothSlice.PrevRootToWorld, clothVert.PrevPosLocal.xyz, PreviousBonesPivot);
+			worldPosition.xyz = clothBlend >= 0.9999 ? clothWorldPos : worldPosition.xyz + (clothWorldPos - worldPosition.xyz) * clothBlend;
+			previousWorldPosition.xyz = clothBlend >= 0.9999 ? clothPrevWorldPos : previousWorldPosition.xyz + (clothPrevWorldPos - previousWorldPosition.xyz) * clothBlend;
+		}
+	}
+#		endif
+
 	// The colour pass tests EQUAL against the Z-prepass, maybe from another vertex module, so the clip position must be the same to the bit.
 	precise float4 viewPos = mul(ViewProj, worldPosition);
 #	else   // !SKINNED
@@ -491,6 +512,17 @@ VS_OUTPUT DCLFShade(VS_INPUT input)
 	worldTbnTrTr[0] = normalize(worldTbnTrTr[0]);
 	worldTbnTrTr[1] = normalize(worldTbnTrTr[1]);
 	worldTbnTrTr[2] = normalize(worldTbnTrTr[2]);
+#			if defined(CLOTH_SIM_VS)
+	if (clothBlend > 0.0) {
+		float3x3 rootRot = ClothSim::GetRootRotationMatrix(clothSlice);
+		float3 clothT = normalize(mul(rootRot, clothVert.TangentLocal.xyz));
+		float3 clothB = normalize(mul(rootRot, clothVert.BitangentLocal.xyz));
+		float3 clothN = normalize(mul(rootRot, clothVert.NormalLocal.xyz));
+		worldTbnTrTr[0] = normalize(lerp(worldTbnTrTr[0], clothT, clothBlend));
+		worldTbnTrTr[1] = normalize(lerp(worldTbnTrTr[1], clothB, clothBlend));
+		worldTbnTrTr[2] = normalize(lerp(worldTbnTrTr[2], clothN, clothBlend));
+	}
+#			endif
 	worldTbnTr = transpose(worldTbnTrTr);
 	vsout.TBN0.xyz = worldTbnTr[0];
 	vsout.TBN1.xyz = worldTbnTr[1];

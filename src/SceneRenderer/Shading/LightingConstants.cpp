@@ -336,7 +336,7 @@ namespace SceneRenderer
 		for (float& c : shading.emitColor)
 			c *= a_inputs.emissiveMult * a_units.scale;
 		shading.ssrSpecular = specular ? a_inputs.specularLODFade : 0.0f;
-		a_out.padding = 0u;
+		a_out.clothSlice = 0u;
 		std::ranges::fill(a_out.featureBlock, 0.0f);
 		if (Api::DerivesShading(a_inputs.flags))
 			Api::DeriveShading(a_fadeNode, a_out.featureBlock);

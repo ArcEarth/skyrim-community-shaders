@@ -399,6 +399,9 @@ namespace SceneRenderer
 				DrawBindings record = a_commit.payload.frameRecord;
 				WriteRecordBuffers(record, parts, { values.PlacementsIndex(), values.PalettesIndex(), values.ShadingIndex() }, a_commit.adopted,
 					*resources.scene, a_commit.frameNumber);
+				for (const auto& texture : Extensions::RegisteredFrameTextures())
+					if (std::uint32_t graphIndex = 0; texture.depth && Extensions::FrameTextureIndex(texture, graphIndex))
+						record.textures[texture.textureRegister] = graphIndex;
 				FillEmptyRegisters(record.textures);
 				WriteRecordBackings(record, resources.constantsRef, resources.constantsAddress, resources.constants->GetBufferSize(), parts);
 				static_assert(kShadowFrameRecordOffset + sizeof(DrawBindings) <= kShadowArenaBlocksOffset, "the frame record overlaps the blocks after it");

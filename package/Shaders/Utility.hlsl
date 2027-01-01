@@ -238,6 +238,12 @@ float2 SmoothSaturate(float2 value)
 
 // No terrain virtual texture here: DCLF's depth pass draws LOD land with Lighting.hlsl, and its shadow views keep the mesh's heights.
 
+#	if defined(CLOTH_SIM) && defined(SKINNED) && defined(DCLF_PULLED) && !defined(DCLF_REFRACTION) && !defined(UTILITY_ORG)
+#		define CLOTH_SIM_VS
+#		include "ClothSimulation/ClothVS.hlsli"
+static uint DCLFVertexIndex;
+#	endif
+
 VS_OUTPUT DCLFShade(VS_INPUT input)
 {
 	VS_OUTPUT vsout;
@@ -293,6 +299,18 @@ VS_OUTPUT DCLFShade(VS_INPUT input)
 	float3x4 worldMatrix = Skinned::GetBoneTransformMatrix(Bones, boneIndices, FrameBuffer::CameraPosAdjust.xyz, input.BoneWeights);
 #			endif
 		positionWS = float4(mul(positionMS, transpose(worldMatrix)), 1);
+
+#			if defined(CLOTH_SIM_VS)
+		ClothSim::ClothSliceRow clothSlice = ClothSim::GetSlice(DCLFObjectIndex);
+		if (ClothSim::IsActive(clothSlice)) {
+			ClothOutputVertex clothVert = ClothSim::FetchVertex(clothSlice, DCLFVertexIndex);
+			float clothBlend = saturate(clothVert.PosLocal.w * clothSlice.BlendScale);
+			if (clothBlend > 0.0) {
+				precise float3 clothWorldPos = ClothSim::TransformLocalToCameraWS(clothSlice.RootToWorld, clothVert.PosLocal.xyz, FrameBuffer::CameraPosAdjust.xyz);
+				positionWS.xyz = clothBlend >= 0.9999 ? clothWorldPos : positionWS.xyz + (clothWorldPos - positionWS.xyz) * clothBlend;
+			}
+		}
+#			endif
 
 		positionCS = mul(FrameBuffer::CameraViewProj, positionWS);
 #			if defined(DCLF_PULLED)
@@ -469,6 +487,9 @@ VS_OUTPUT DCLFShadowVertex(uint index, uint a_instance)
 	TreeParams = DCLFTreeParamsOf(DCLFObjectIndex);
 	TexcoordOffset = asfloat(DeviceLoad(uint4, materialRow));
 
+#		if defined(CLOTH_SIM_VS)
+	DCLFVertexIndex = index;
+#		endif
 	VS_OUTPUT vsout = DCLFShade(input);
 	// The view's own viewport depth range, under a [0, 1] viewport. The clip distances keep its clipping, z in [0, w] before the transform.
 	// That relies on the views' rasterizer states clipping depth, never clamping it (DrawPipelines::ShadowRasterStateId).

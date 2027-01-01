@@ -109,6 +109,7 @@ namespace DCLF::Schedule
 		constexpr std::string_view kShadow[] = {
 			"shadows.frame-values-scatter",
 			"shadows.latched-copies",
+			"cloth.simulate",
 			"shadows.index-pool",
 			"shadows.caster-rows",
 			"shadows.build-draws",

@@ -88,7 +88,7 @@ namespace DCLF::Features::ParticleShader
 			auto& row = a_shading.out;
 			row.shading = {};
 			row.written = 0;
-			row.padding = 0u;
+			row.clothSlice = 0u;
 			std::fill(std::begin(row.featureBlock), std::end(row.featureBlock), 0.0f);
 		}
 	}

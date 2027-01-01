@@ -1,0 +1,47 @@
+{
+  "equipment": [
+    {
+      "name": "Nightingale Armor Cape",
+      "matchDiffuse": ["nightingale"],
+      "material": "wool_cape",
+      "pinMode": "pin_bones",
+      "pinBones": ["Clavicle", "Upperarm", "Neck", "Head", "Pauldron"],
+      "pinBoneThreshold": 0.20,
+      "requireClothBones": true,
+      "doubleShellCoupling": true,
+      "freeWeightThreshold": 0.05,
+      "minClusterSize": 12
+    },
+    {
+      "name": "Archmage & Mage Robes",
+      "matchDiffuse": ["archmage", "magerobes", "necromancer", "thalmor", "warlock", "mythicdawn", "greybeard"],
+      "material": "linen",
+      "pinMode": "auto_bones",
+      "requireClothBones": true,
+      "doubleShellCoupling": true,
+      "freeWeightThreshold": 0.08,
+      "minClusterSize": 12
+    },
+    {
+      "name": "Vampire Royal & Noble Capes",
+      "matchDiffuse": ["vampireroyal", "vampire", "nocturnal", "emperor", "jarl", "fineclothes"],
+      "material": "heavy_cloak",
+      "pinMode": "auto_bones",
+      "requireClothBones": true,
+      "doubleShellCoupling": true,
+      "freeWeightThreshold": 0.08,
+      "minClusterSize": 12
+    },
+    {
+      "name": "Cloaks & Capes (Generic)",
+      "matchShapeName": ["cape", "cloak", "mantle", "shawl"],
+      "excludeShapeName": ["smp", "hdt"],
+      "material": "wool_cape",
+      "pinMode": "auto_bones",
+      "requireClothBones": true,
+      "doubleShellCoupling": true,
+      "freeWeightThreshold": 0.08,
+      "minClusterSize": 12
+    }
+  ]
+}

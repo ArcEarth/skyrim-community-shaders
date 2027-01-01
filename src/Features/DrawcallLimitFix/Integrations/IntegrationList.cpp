@@ -35,6 +35,7 @@ namespace DCLF::Integrations
 			HairSpecular::Integration(),
 			WetnessEffects::Integration(),
 			OrderIndependentTransparency::Integration(),
+			ClothSimulation::Integration(),
 		};
 		return kIntegrations;
 	}

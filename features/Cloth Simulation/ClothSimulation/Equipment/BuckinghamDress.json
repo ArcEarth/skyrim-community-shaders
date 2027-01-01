@@ -1,0 +1,43 @@
+{
+  "equipment": [
+    {
+      "name": "Cosplay Gala Gown - Buckingham (Authored Mask)",
+      "enabled": true,
+      "matchShapeName": [
+        "10_dress"
+      ],
+      "excludeShapeName": [
+        "10_dress_neck",
+        "10_dress_sash",
+        "10_dress_strap"
+      ],
+      "material": "linen",
+      "maskTexture": "ClothSimulation/Masks/Buckingham_10_dress_mask.png",
+      "pinMode": "mask",
+      "requireClothBones": false,
+      "doubleShellCoupling": true,
+      "freeWeightThreshold": 0.05,
+      "minClusterSize": 12,
+      "maxDistanceGeodesicScale": 1.35,
+      "tetherGeodesicScale": 1.07,
+      "backstopDepthScale": 1.0,
+      "overrides": {
+        "stretchCompliance": 0.000005,
+        "bendCompliance": 0.000005,
+        "damping": 2.5,
+        "inertiaScale": 0.62,
+        "dragCoeff": 1.0,
+        "liftCoeff": 0.45,
+        "animDrive": 1.6,
+        "friction": 0.35,
+        "gravityScale": 0.95,
+        "windScale": 0.50,
+        "maxDistScale": 1.35,
+        "tetherSlack": 0.07,
+        "backstopStrength": 0.0,
+        "petticoatStrength": 0.72,
+        "petticoatFullness": 0.92
+      }
+    }
+  ]
+}

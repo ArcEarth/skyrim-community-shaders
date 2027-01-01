@@ -17,6 +17,7 @@
 #include "Compat/ReShade.h"
 #include "EnginePorts/Tripwire/ForeignDraws.h"
 #include "Feature.h"
+#include "Features/ClothSimulation.h"
 #include "Features/Effects11/Editor/Effects11Editor.h"
 #include "Features/Effects11/EffectManager.h"
 #include "Features/Effects11/Passes/FxRuntime.h"
@@ -374,6 +375,7 @@ namespace
 		       ABTestingManager::GetSingleton()->IsEnabled() ||
 		       globals::features::performanceOverlay.IsOverlayVisible() ||
 		       globals::features::performanceOverlay.settings.ShowWeatherPicker ||
+		       globals::features::clothSimulation.IsOverlayVisible() ||
 		       RenderDoc::GetSingleton()->ShouldShowOverlay() ||
 		       RenderGraph::Engine::Tripwire::ForeignDraws::HasNativeOverlay();
 	}

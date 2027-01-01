@@ -165,7 +165,8 @@ namespace SceneRenderer
 		std::uint32_t skinMaterial;
 		// Extended Translucency's row in its material table, zero for the disabled profile.
 		std::uint32_t translucencyMaterial;
-		std::uint32_t padding;
+		// Cloth Simulation's row in its slice table (t67), zero when inactive.
+		std::uint32_t clothSlice;
 		// The feature block. The contribution that claims it derives the first blockWords (TreeWind's TreeParams and WindTimers.xy).
 		float featureBlock[8];
 		std::uint32_t landscapeSeams[8];  // descriptor index + 1 in the low 20 bits, height maps above (PackHeights). Zero for none.

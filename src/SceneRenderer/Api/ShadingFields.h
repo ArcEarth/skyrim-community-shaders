@@ -24,6 +24,7 @@ namespace SceneRenderer::Api
 		LandscapeSeams,   // per-quad weight, data and borrowed layer descriptors stored as index + 1, zero when inactive
 		SkinMaterial,          // Advanced Skin's material table row (a uint), zero for the disabled profile
 		TranslucencyMaterial,  // Extended Translucency's material table row (a uint), zero for the disabled profile
+		ClothSlice,            // Cloth Simulation's slice table row (a uint), zero when not cloth
 		Count,
 	};
 

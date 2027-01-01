@@ -1,6 +1,7 @@
 #include "ShaderTools/EngineShaderDefines.h"
 
 #include "Feature.h"
+#include "Features/ClothSimulation.h"
 #include "Features/InteriorSun.h"
 #include "Features/TreeWind.h"
 #include "Globals.h"
@@ -523,6 +524,10 @@ namespace SIE
 			// change Utility permutations); Tree Wind needs its define here so depth and shadows sway with Lighting.
 			if (globals::features::treeWind.loaded && globals::features::treeWind.HasShaderDefine(RE::BSShader::Type::Utility)) {
 				defines[lastIndex++] = { globals::features::treeWind.GetShaderDefineName().data(), nullptr };
+			}
+			if ((descriptor & static_cast<std::uint32_t>(SIE::ShaderCache::UtilityShaderFlags::Skinned)) && globals::features::clothSimulation.loaded &&
+				globals::features::clothSimulation.HasShaderDefine(RE::BSShader::Type::Utility)) {
+				defines[lastIndex++] = { globals::features::clothSimulation.GetShaderDefineName().data(), nullptr };
 			}
 			if (globals::features::interiorSun.loaded) {
 				defines[lastIndex++] = { "INTERIOR_SUN_WINDOWS", nullptr };
