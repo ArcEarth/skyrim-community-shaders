@@ -1659,6 +1659,7 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	output.alphaCoverage = 0;
 
 	if (oitEnabled) {
+#				if !defined(UNDERWATER)
 		if (refractionAlphaColor.w > 0.0 && alphaDepthHistory > 0.0) {
 			float alphaRefractionDepth = GetScreenDepthWater(1.0 - alphaDepthHistory);
 			float alphaRefractionDepthMul = length(float3((((VPOSOffset.zw + refractionUvRaw) * 2 - 1)) * alphaRefractionDepth / ProjData.xy, alphaRefractionDepth));
@@ -1671,16 +1672,18 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 				alphaDistanceMul = saturate(alphaRefractionPlaneMul * float4(length(alphaRefractionDepthAdjustedViewDirection).xx, abs(alphaRefractionViewSurfaceAngle).xx) / FogParam.z);
 			}
 
-#				if defined(EXTENDED_HORIZON)
+#					if defined(EXTENDED_HORIZON)
 			if (ExtendedHorizon::Enabled() && 1.0 - alphaDepthHistory >= ExtendedHorizon::EmptyDepthThreshold)
 				alphaDistanceMul = 1.0.xxxx;
-#				endif
+#					endif
 
 			output.alphaRefractionColor = decodedAlphaColor;
 			output.alphaDepth = alphaRefractionDepth;
 			output.alphaRefractionMul = 1 - pow(saturate((-alphaDistanceMul.x * FogParam.z + FogParam.z) / FogParam.w), FogNearColor.w);
 			output.alphaCoverage = refractionAlphaColor.w;
-		} else {
+		} else
+#				endif
+		{
 			output.refractionColor = (1.0 - refractionAlphaColor.w) * refractionColor + decodedAlphaColor * refractionAlphaColor.w;
 		}
 	}

@@ -13,6 +13,7 @@
 #include "RenderGraph/Native/RenderScene.h"
 #include "RenderGraph/Native/WorldPass.h"
 #include "RenderGraph/RenderGraphRuntime.h"
+#include "SceneRenderer/Api/OrderIndependentTransparency.h"
 #include "SceneRenderer/Render/IndirectDraws.h"
 #include "Snapshot/Publication.h"
 #include "Utils/Logging.h"
@@ -57,13 +58,18 @@ namespace RenderGraph::Engine::Native
 		void PostResolve(bool a_firstPerson)
 		{
 			const WorldPass::ShiftWindow window;
-			// Under water, the blended draw comes before the water.
+			// Under water, the blended draw normally comes before the water.
+			// When OIT is active, keep BlendedDraw after water so oit.prepare captures post-water depth and
+			// oit.resolve splits underwater (in-front-of-water) vs above-water (behind-water -> AlphaOnly) alpha.
 			const bool underwater = WorldPass::Underwater() == 2;
+			const auto& oitHooks = ::SceneRenderer::Api::GetOitForwardHooks();
+			const bool oitActive = oitHooks.activeMode && oitHooks.activeMode() != ::SceneRenderer::Api::OitMode::Off;
+			const bool blendedBeforeWater = underwater && !oitActive;
 			// The blended draw ends with the engine's grouped alphas, whose rain and snow CS draws from the frame ticket.
-			if (underwater) {
+			if (blendedBeforeWater)
 				BlendedDraw();
+			if (underwater)
 				DCLF::Features::Precipitation::NativePrecipitation();
-			}
 			// SetRenderTarget(0, kMAIN, SRTM_FORCE_COPY_RESTORE) with kMAIN bound copies it into its copy.
 			Skeleton::CopyMain();
 			const bool blend = WorldPass::WaterBlendRuns();
@@ -75,10 +81,10 @@ namespace RenderGraph::Engine::Native
 			// The engine's state flush clears kMAIN_ONLY_ALPHA and the TAA mask here when ImageSpaceManager +0x168's effect
 			// (ApplyReflections) is active. CS keeps that effect off on the game side (Snapshot/SideEffects), so the mask is cleared with
 			// kMAIN before the world instead (Native/RenderScene, ClearWorldTargets).
-			if (!underwater) {
+			if (!blendedBeforeWater)
 				BlendedDraw();
+			if (!underwater)
 				DCLF::Features::Precipitation::NativePrecipitation();
-			}
 			// RenderBatches(0x5C006072). First person draws the glare in RenderFirstPersonView instead.
 			if (!a_firstPerson) {
 				const WorldPass::Scope glare(WorldPass::Point::SunGlare);
