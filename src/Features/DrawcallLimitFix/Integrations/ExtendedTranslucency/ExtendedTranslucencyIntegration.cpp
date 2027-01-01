@@ -116,6 +116,7 @@ namespace DCLF::Integrations::ExtendedTranslucency
 			std::vector<SlotState> slots;
 			std::uint64_t lastSettingsRevision = 0;
 			std::uint64_t lastConfigGeneration = 0;
+			std::uint64_t lastCaptureGeneration = 0;
 			std::uint64_t lastStretchGeneration = 0;
 			bool pending = false;
 			bool lastLoaded = false;
@@ -324,17 +325,20 @@ namespace DCLF::Integrations::ExtendedTranslucency
 
 			const std::uint64_t settingsRev = feature.SettingsRevision();
 			const std::uint64_t configGen = ETMeshConfig::Generation();
+			const std::uint64_t captureGen = ETMeshConfig::CaptureGeneration();
 			const std::uint64_t stretchGen = ETVertexStretch::Generation();
 			const bool loaded = feature.loaded;
 			const bool fullWalk = state.pending ||
 			                      state.lastLoaded != loaded ||
 			                      state.lastSettingsRevision != settingsRev ||
 			                      state.lastConfigGeneration != configGen ||
+			                      state.lastCaptureGeneration != captureGen ||
 			                      state.lastStretchGeneration != stretchGen;
 
 			state.lastLoaded = loaded;
 			state.lastSettingsRevision = settingsRev;
 			state.lastConfigGeneration = configGen;
+			state.lastCaptureGeneration = captureGen;
 			state.lastStretchGeneration = stretchGen;
 			state.pending = false;
 

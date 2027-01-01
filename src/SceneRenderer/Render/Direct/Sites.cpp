@@ -523,10 +523,18 @@ namespace SceneRenderer::Direct::detail
 				const auto& hooks = Api::GetOitForwardHooks();
 				const float maxDist = hooks.distanceThreshold ? hooks.distanceThreshold() : 200000.0f;
 				const bool ppll = oitMode == Api::OitMode::At || oitMode == Api::OitMode::Visualize;
+				const auto& forwardBuckets = slot.set->buckets[static_cast<std::size_t>(ViewType::Forward)].pipeline;
+				const auto* mainPipelines = a_run.bindings.main;
+				auto hasOitPipeline = [&](std::uint32_t a_bucket) {
+					if (!mainPipelines || a_bucket >= forwardBuckets.size())
+						return false;
+					const std::uint32_t index = forwardBuckets[a_bucket];
+					return index < mainPipelines->plainOitColour.size() && mainPipelines->plainOitColour[index].valid();
+				};
 				nonOitDraws.reserve(a_run.forward->stagedDraws.size());
 				oitDraws.reserve(a_run.forward->stagedDraws.size());
 				for (const auto& draw : a_run.forward->stagedDraws) {
-					if (draw.phase == 0u || (ppll && draw.depth > maxDist))
+					if (draw.phase == 0u || (ppll && draw.depth > maxDist) || !hasOitPipeline(draw.bucket))
 						nonOitDraws.push_back(draw);
 					else
 						oitDraws.push_back(draw);

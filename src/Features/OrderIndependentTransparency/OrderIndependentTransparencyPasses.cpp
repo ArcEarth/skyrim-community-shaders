@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -45,12 +46,15 @@ namespace
 	{
 		ShaderBindings::Handle nativeDepth;
 		ShaderBindings::Handle waterDepthCopy;
+		std::uint32_t handlePad0 = 0;
+		std::uint32_t handlePad1 = 0;
 		std::uint32_t width;
 		std::uint32_t height;
 		std::uint32_t clearPpll;
 		std::uint32_t pad;
 	};
-	static_assert(sizeof(PreparePushPlain) == 24);
+	static_assert(offsetof(PreparePushPlain, width) == 16);
+	static_assert(sizeof(PreparePushPlain) == 32);
 
 	struct PreparePushClear
 	{
@@ -63,6 +67,7 @@ namespace
 		std::uint32_t clearPpll;
 		std::uint32_t pad;
 	};
+	static_assert(offsetof(PreparePushClear, width) == 16);
 	static_assert(sizeof(PreparePushClear) == 32);
 
 	struct ResolvePushPpll
@@ -70,12 +75,14 @@ namespace
 		ShaderBindings::Handle texWaterDepth;
 		ShaderBindings::Handle oitHeader;
 		ShaderBindings::Handle oitNodes;
+		std::uint32_t handlePad = 0;
 		std::uint32_t renderWidth;
 		std::uint32_t pad0;
 		std::uint32_t pad1;
 		std::uint32_t pad2;
 	};
-	static_assert(sizeof(ResolvePushPpll) == 28);
+	static_assert(offsetof(ResolvePushPpll, renderWidth) == 16);
+	static_assert(sizeof(ResolvePushPpll) == 32);
 
 	struct ResolvePushWboit
 	{
@@ -88,6 +95,7 @@ namespace
 		std::uint32_t pad1;
 		std::uint32_t pad2;
 	};
+	static_assert(offsetof(ResolvePushWboit, renderWidth) == 16);
 	static_assert(sizeof(ResolvePushWboit) == 32);
 
 	OitMode ModeFromSetting(int a_method)
@@ -159,19 +167,19 @@ namespace
 
 	std::shared_ptr<const RasterProgram> BuildResolveProgram(const ResolveKey& a_key)
 	{
-		if (a_key.mode == OitMode::Off)
-			return nullptr;
+		// DeclareProgram treats a null return as fatal; fall back to the AT program when disabled.
+		const OitMode mode = a_key.mode == OitMode::Off ? OitMode::At : a_key.mode;
 
 		RasterProgram::Desc desc{};
 		desc.pixelSource = "OIT/OITResolve.ps.hlsl";
 		desc.vertexSource = RasterProgram::kFullscreenVertexShader;
 		desc.constantWords = 8u;
 		desc.defines.emplace_back(L"OIT_WRITE_DEPTH", a_key.writeDepth ? L"1" : L"0");
-		if (a_key.mode == OitMode::Blended) {
+		if (mode == OitMode::Blended) {
 			desc.defines.emplace_back(L"OIT_BLENDED", L"1");
 		} else {
 			desc.defines.emplace_back(L"OIT_NODE_COUNT", std::to_wstring(a_key.maxLayers));
-			if (a_key.mode == OitMode::Visualize)
+			if (mode == OitMode::Visualize)
 				desc.defines.emplace_back(L"OIT_DEBUG", L"1");
 		}
 
@@ -309,6 +317,8 @@ namespace
 				const PreparePushPlain push{
 					.nativeDepth = a_recording.Index(a_bindings.nativeDepth),
 					.waterDepthCopy = a_recording.Index(a_bindings.waterDepthCopy),
+					.handlePad0 = 0u,
+					.handlePad1 = 0u,
 					.width = a_frame.width,
 					.height = a_frame.height,
 					.clearPpll = 0u,
@@ -437,6 +447,7 @@ namespace
 					.texWaterDepth = a_recording.Index(a_bindings.waterDepthCopy),
 					.oitHeader = a_recording.Index(a_bindings.header),
 					.oitNodes = a_recording.Index(a_bindings.nodes),
+					.handlePad = 0u,
 					.renderWidth = a_frame.width,
 					.pad0 = 0u,
 					.pad1 = 0u,
@@ -550,8 +561,11 @@ void OrderIndependentTransparencyPasses::Setup()
 		DependsOn(settings.Method, settings.MaxLayers, settings.WriteDepth),
 		[sessionMainFormat, sessionDepthFormat](const Inputs& a_in) {
 			const auto& s = globals::features::orderIndependentTransparency.settings;
+			OitMode mode = ModeFromSetting(a_in.Get(s.Method));
+			if (mode == OitMode::Off)
+				mode = OitMode::At;
 			return ResolveKey{
-				.mode = ModeFromSetting(a_in.Get(s.Method)),
+				.mode = mode,
 				.maxLayers = std::clamp(a_in.Get(s.MaxLayers), 4u, 32u),
 				.writeDepth = a_in.Get(s.WriteDepth),
 				.mainFormat = sessionMainFormat,

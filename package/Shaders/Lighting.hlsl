@@ -162,9 +162,6 @@ struct VS_OUTPUT
 	float4 FogParam: COLOR1;
 
 	float3 ModelPosition: TEXCOORD12;
-#if defined(ANISOTROPIC_ALPHA) && defined(DCLF_BINDLESS)
-	float2 FabricStretch: TEXCOORD13;
-#endif
 #if defined(DCLF_PULLED)
 	// By this the pixel stage reads the draw's sequence (DCLFDrawSequence). Its five words as attributes would cost the terrain shader a warp of
 	// occupancy.
@@ -172,6 +169,9 @@ struct VS_OUTPUT
 #	if defined(DCLF_DEPTH_TEX)
 	nointerpolation uint2 DCLFDepthTex: TEXCOORD14;
 #	endif
+#endif
+#if defined(EXTENDED_TRANSLUCENCY) && defined(DCLF_BINDLESS) && !defined(LIGHTING_ORG)
+	float2 FabricStretch: TEXCOORD13;
 #endif
 };
 
@@ -576,7 +576,7 @@ VS_OUTPUT DCLFShade(VS_INPUT input)
 		}
 	}
 	vsout.FabricStretch = fabricStretch;
-#	elif defined(ANISOTROPIC_ALPHA) && defined(DCLF_BINDLESS)
+#	elif defined(EXTENDED_TRANSLUCENCY) && defined(DCLF_BINDLESS) && !defined(LIGHTING_ORG)
 	vsout.FabricStretch = 1.0.xx;
 #	endif
 

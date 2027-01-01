@@ -84,6 +84,9 @@ namespace ETMeshConfig
 	/// Monotonic generation incremented whenever presets, overrides, or highlight change.
 	std::uint64_t Generation();
 
+	/// Monotonic generation incremented whenever a scene mesh browser capture is requested.
+	std::uint64_t CaptureGeneration();
+
 	/// Game-thread capture lookup. Cached per geometry; re-resolved only when the configuration changes.
 	LookupResult Lookup(RE::BSGeometry* a_geometry);
 

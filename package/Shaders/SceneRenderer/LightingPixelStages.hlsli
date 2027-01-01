@@ -215,6 +215,9 @@ float3 FoliageWeights(float3 a_edges)
 	input.Color = FOLIAGE_INTERPOLATE(colour, weights);
 	input.ModelPosition = FOLIAGE_INTERPOLATE(model, weights);
 	input.DCLFDrawInstance = number;
+#		if defined(EXTENDED_TRANSLUCENCY) && defined(DCLF_BINDLESS) && !defined(LIGHTING_ORG)
+	input.FabricStretch = 1.0.xx;
+#		endif
 	const PS_OUTPUT output = DCLFPulledPixel(input, (dot(edges, clipW) > 0.0) == (FoliageFrontCCW != 0), number);
 	const float4 values[8] = { output.Diffuse, output.MotionVectors, output.NormalGlossiness, output.Albedo, output.Specular, output.Reflectance, output.Masks, output.Masks2 };
 #		if defined(DCLF_FOLIAGE_CHECK)

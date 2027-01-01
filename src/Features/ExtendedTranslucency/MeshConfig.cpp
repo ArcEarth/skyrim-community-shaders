@@ -67,6 +67,7 @@ namespace ETMeshConfig
 		std::vector<MeshInfo> g_records;
 		std::unordered_set<std::string> g_recordedKeys;
 		std::atomic<int> g_captureFrames{ 0 };
+		std::atomic<uint64_t> g_captureGeneration{ 0 };
 		std::atomic<size_t> g_highlightHash{ 0 };
 		std::atomic<bool> g_hasOverrides{ false };  // lets Lookup skip all work when nothing is configured
 		std::atomic<bool> g_autoSave{ true };
@@ -315,6 +316,7 @@ namespace ETMeshConfig
 				g_recordedKeys.clear();
 			}
 			g_captureFrames = kCaptureFrames;
+			++g_captureGeneration;
 		}
 
 		const char* CategoryLabel(Category a_category)
@@ -1097,6 +1099,11 @@ namespace ETMeshConfig
 	std::uint64_t Generation()
 	{
 		return g_generation.load(std::memory_order_acquire);
+	}
+
+	std::uint64_t CaptureGeneration()
+	{
+		return g_captureGeneration.load(std::memory_order_acquire);
 	}
 
 	void Load()

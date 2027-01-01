@@ -85,8 +85,8 @@ namespace DCLF::Integrations::OrderIndependentTransparency
 				.kind = Api::PassKind::Compute,
 				.make = &MakePrepare,
 				.cpuPipeline = true,
-				.recordAtExecution = true,
-				.gpuLate = true,
+				.recordAtExecution = false,
+				.gpuLate = false,
 			});
 			a_context.RegisterPass({
 				.key = "oit.resolve",
@@ -94,8 +94,8 @@ namespace DCLF::Integrations::OrderIndependentTransparency
 				.kind = Api::PassKind::Render,
 				.make = &MakeResolve,
 				.cpuPipeline = true,
-				.recordAtExecution = true,
-				.gpuLate = true,
+				.recordAtExecution = false,
+				.gpuLate = false,
 			});
 		}
 	}

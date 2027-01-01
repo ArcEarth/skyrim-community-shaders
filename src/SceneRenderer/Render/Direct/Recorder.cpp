@@ -157,7 +157,7 @@ namespace SceneRenderer::Direct
 		/** @brief Whether a pass's draws bind their rows. Only pipelines with Lighting's colour pixel stage read them. */
 		bool BindsRows(RecordPass a_pass)
 		{
-			return ::RenderGraph::Backend::BoundDrawRows() && (a_pass == RecordPass::Colour || a_pass == RecordPass::DecalDepth);
+			return ::RenderGraph::Backend::BoundDrawRows() && (a_pass == RecordPass::Colour || a_pass == RecordPass::DecalDepth || a_pass == RecordPass::OitColour);
 		}
 
 		/** @brief A main draw's pipeline row and material row addresses, from its packed rows (DrawArgs::rows). */
