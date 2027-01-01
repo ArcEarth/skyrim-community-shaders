@@ -68,10 +68,12 @@ namespace RenderGraph::Engine::ImageSpace
 		std::int32_t engine = -1;
 		const OwnedTarget* owned = nullptr;
 		std::uint32_t mip = AnchorPasses::kAllMips;
+		std::string_view published{};
 
-		static StepTexture Engine(std::int32_t a_name) { return { a_name, nullptr, MipOfName(a_name) }; }
-		static StepTexture Owned(const OwnedTarget& a_target) { return { -1, &a_target, AnchorPasses::kAllMips }; }
-		explicit operator bool() const { return engine >= 0 || owned; }
+		static StepTexture Engine(std::int32_t a_name) { return { a_name, nullptr, MipOfName(a_name), {} }; }
+		static StepTexture Owned(const OwnedTarget& a_target) { return { -1, &a_target, AnchorPasses::kAllMips, {} }; }
+		static StepTexture Published(std::string_view a_id) { return { -1, nullptr, AnchorPasses::kAllMips, a_id }; }
+		explicit operator bool() const { return engine >= 0 || owned || !published.empty(); }
 	};
 
 	struct StepDesc

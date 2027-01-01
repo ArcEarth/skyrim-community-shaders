@@ -514,7 +514,64 @@ namespace SceneRenderer::Direct::detail
 	{
 		auto& slot = *a_run.slot;
 		const std::span<const Attachment> colours(a_targets.colours);
-		if (a_run.forward) {
+		const Api::OitMode oitMode = a_targets.oitMode;
+		if (oitMode != Api::OitMode::Off) {
+			std::vector<StagedForwardDraw> nonOitDraws;
+			std::vector<StagedForwardDraw> oitDraws;
+			if (a_run.forward) {
+				AwaitStaged(*a_run.forward);
+				const auto& hooks = Api::GetOitForwardHooks();
+				const float maxDist = hooks.distanceThreshold ? hooks.distanceThreshold() : 200000.0f;
+				const bool ppll = oitMode == Api::OitMode::At || oitMode == Api::OitMode::Visualize;
+				nonOitDraws.reserve(a_run.forward->stagedDraws.size());
+				oitDraws.reserve(a_run.forward->stagedDraws.size());
+				for (const auto& draw : a_run.forward->stagedDraws) {
+					if (draw.phase == 0u || (ppll && draw.depth > maxDist))
+						nonOitDraws.push_back(draw);
+					else
+						oitDraws.push_back(draw);
+				}
+			}
+			if (!nonOitDraws.empty()) {
+				a_list.BeginPass(SiteRendering("DCLF direct forward (non-OIT)", colours.first(Draws::kForwardTargets), a_targets.depth, MainArea(a_run)).begin);
+				RecordContext context{ a_list, *slot.set, ViewType::Forward, Site::Forward, false, a_run.bindings, slot.counters };
+				if (BeginList(context))
+					RecordForward(context, nonOitDraws);
+				a_list.EndPass();
+				const rhi::GlobalBarrier full = rhi::FullMemoryBarrier();
+				a_list.Barriers({ {}, {}, { &full, 1 } });
+			}
+			if (oitMode == Api::OitMode::Blended) {
+				SiteRendering pass("DCLF direct forward (WBOIT)", a_targets.oitColours, a_targets.depth, MainArea(a_run));
+				pass.colours[0].loadOp = rhi::LoadOp::Clear;
+				pass.colours[0].clear.type = rhi::ClearValueType::Color;
+				pass.colours[0].clear.rgba[0] = pass.colours[0].clear.rgba[1] = pass.colours[0].clear.rgba[2] = pass.colours[0].clear.rgba[3] = 0.0f;
+				pass.colours[1].loadOp = rhi::LoadOp::Clear;
+				pass.colours[1].clear.type = rhi::ClearValueType::Color;
+				pass.colours[1].clear.rgba[0] = pass.colours[1].clear.rgba[1] = pass.colours[1].clear.rgba[2] = pass.colours[1].clear.rgba[3] = 0.0f;
+				pass.colours[2].loadOp = rhi::LoadOp::Clear;
+				pass.colours[2].clear.type = rhi::ClearValueType::Color;
+				pass.colours[2].clear.rgba[0] = 1.0f;
+				pass.colours[2].clear.rgba[1] = 1.0f;
+				pass.colours[2].clear.rgba[2] = 0.0f;
+				pass.colours[2].clear.rgba[3] = 1.0f;
+				a_list.BeginPass(pass.begin);
+				if (!oitDraws.empty()) {
+					RecordContext context{ a_list, *slot.set, ViewType::Forward, Site::Forward, false, a_run.bindings, slot.counters };
+					context.oitPass = true;
+					if (BeginList(context))
+						RecordForward(context, oitDraws);
+				}
+				a_list.EndPass();
+			} else if (!oitDraws.empty()) {
+				a_list.BeginPass(SiteRendering("DCLF direct forward (PPLL)", {}, a_targets.depth, MainArea(a_run)).begin);
+				RecordContext context{ a_list, *slot.set, ViewType::Forward, Site::Forward, false, a_run.bindings, slot.counters };
+				context.oitPass = true;
+				if (BeginList(context))
+					RecordForward(context, oitDraws);
+				a_list.EndPass();
+			}
+		} else if (a_run.forward) {
 			AwaitStaged(*a_run.forward);
 			a_list.BeginPass(SiteRendering("DCLF direct forward", colours.first(Draws::kForwardTargets), a_targets.depth, MainArea(a_run)).begin);
 			RecordContext context{ a_list, *slot.set, ViewType::Forward, Site::Forward, false, a_run.bindings, slot.counters };

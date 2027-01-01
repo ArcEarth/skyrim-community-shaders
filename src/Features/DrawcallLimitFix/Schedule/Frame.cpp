@@ -100,7 +100,9 @@ namespace DCLF::Schedule
 		};
 		// The CPU pipeline's forward site draws the blended draws and the refraction normals with either pipeline.
 		constexpr std::string_view kForward[] = {
+			"oit.prepare",
 			"core.forward-direct",
+			"oit.resolve",
 		};
 		// The occlusion maps are drawn here too, not at the engine's occlusion point after RenderDepth, because Skylighting sets them up before
 		// the shadow maps and nothing reads a map before the Prepass. That saves an epoch per exterior frame.

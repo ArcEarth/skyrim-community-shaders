@@ -217,7 +217,7 @@ namespace SceneRenderer::Extensions
 				lists.pools.push_back(a_pool);
 				const Api::FrameRowSetId id{ static_cast<std::uint32_t>(lists.pools.size() - 1) };
 				if (a_pool.textureRegister != ~0u)
-					AddFrameBinding({ .name = a_pool.name, .textureRegister = a_pool.textureRegister, .rowSet = id });
+					AddFrameBinding({ .name = a_pool.name, .textureRegister = a_pool.textureRegister, .rowSet = id, .vertex = a_pool.vertex });
 				return id;
 			}
 

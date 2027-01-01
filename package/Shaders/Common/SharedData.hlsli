@@ -693,6 +693,22 @@ namespace SharedData
 		float4 Moons;      // x: droplet size in micrometres, y: corona strength, z: pillar brightness, w: moon halo brightness
 	};
 
+	struct OrderIndependentTransparencySettings
+	{
+		uint MaxListNodes;
+		uint Flags;
+		float AlphaThreshold;
+		float DepthThreshold;
+		float WBOITAdditiveAlphaScale;
+		float WBOITMinProjectedDistance;
+		float WBOITWeightMin;
+		float WBOITWeightMax;
+		float SSRAlphaScale;
+		uint HeaderRefSlot;
+		uint NodesRefSlot;
+		uint RenderWidth;
+	};
+
 // X(type, name): the members of FeatureData, in order.
 #define FEATURE_DATA_MEMBERS(X)                                   \
 	X(GrassLightingSettings, grassLightingSettings)               \
@@ -720,7 +736,8 @@ namespace SharedData
 	X(ViewAtmosphereSettings, viewAtmosphereSettings)             \
 	X(ProceduralSunSettings, proceduralSunSettings)               \
 	X(ProceduralAuroraSettings, proceduralAuroraSettings)         \
-	X(AtmosphericOpticsSettings, atmosphericOpticsSettings)
+	X(AtmosphericOpticsSettings, atmosphericOpticsSettings)       \
+	X(OrderIndependentTransparencySettings, orderIndependentTransparencySettings)
 #define FEATURE_DATA_MEMBER(type, name) type NSCB(SharedData, name);
 #define FEATURE_DATA_ALIAS(type, name) ORG_SHARED_ALIAS(FeatureData, SharedData, type, name)
 	ORG_SHARED_CBUFFER(FeatureData, FeatureData, 6){

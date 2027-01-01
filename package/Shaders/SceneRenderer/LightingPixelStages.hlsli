@@ -253,11 +253,65 @@ float3 FoliageWeights(float3 a_edges)
 #		endif
 }
 #	else
-#		if DCLF_EARLY_DEPTH
+#		if defined(DCLF_OIT_ACTIVE)
+#			if OIT == 3
+struct PS_OIT_OUTPUT
+{
+	float4 AccumFront: SV_Target0;
+	float4 AccumAll: SV_Target1;
+	float4 Revealage: SV_Target2;
+};
 [earlydepthstencil]
-#		endif
+PS_OIT_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
+{
+	PS_OUTPUT psout = (PS_OUTPUT)0;
+#				if defined(DCLF_KEYED_DRAWS)
+	[loop] for (uint pass = 0; pass < DCLF_MAX_WAVE_LANES; ++pass)
+	{
+		const uint drawInstance = WaveReadLaneFirst(input.DCLFDrawInstance);
+		[branch] if (drawInstance == input.DCLFDrawInstance)
+		{
+			psout = DCLFPulledPixel(input, frontFace, drawInstance);
+			break;
+		}
+	}
+#				else
+	psout = DCLFPulledPixel(input, frontFace, input.DCLFDrawInstance);
+#				endif
+	WBOITResult oitRes = OIT_CaptureWBOIT(int2(input.Position.xy), psout.Diffuse, input.Position.z);
+	PS_OIT_OUTPUT oitOut;
+	oitOut.AccumFront = oitRes.accumFront;
+	oitOut.AccumAll = oitRes.accumAll;
+	oitOut.Revealage = oitRes.revealage;
+	return oitOut;
+}
+#			else
+[earlydepthstencil]
+void main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
+{
+	PS_OUTPUT psout = (PS_OUTPUT)0;
+#				if defined(DCLF_KEYED_DRAWS)
+	[loop] for (uint pass = 0; pass < DCLF_MAX_WAVE_LANES; ++pass)
+	{
+		const uint drawInstance = WaveReadLaneFirst(input.DCLFDrawInstance);
+		[branch] if (drawInstance == input.DCLFDrawInstance)
+		{
+			psout = DCLFPulledPixel(input, frontFace, drawInstance);
+			break;
+		}
+	}
+#				else
+	psout = DCLFPulledPixel(input, frontFace, input.DCLFDrawInstance);
+#				endif
+	OIT_Capture(int2(input.Position.xy), psout.Diffuse, input.Position.z);
+}
+#			endif
+#		else
+#			if DCLF_EARLY_DEPTH
+[earlydepthstencil]
+#			endif
 	DCLF_PULLED_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace) DCLF_PULLED_SEMANTIC {
-#		if defined(DCLF_KEYED_DRAWS)
+#			if defined(DCLF_KEYED_DRAWS)
 		DCLF_PULLED_OUTPUT psout = (DCLF_PULLED_OUTPUT)0;
 		// Not DCLF_FOR_EACH_DRAW: on its last pass each lane takes its own draw, so a compiler may treat the draw as non-uniform, and this build
 		// exists to have the rows and textures read once a wave. So drawInstance is the first lane's on every pass, and a lane that no pass
@@ -272,10 +326,11 @@ float3 FoliageWeights(float3 a_edges)
 			}
 		}
 		return psout;
-#		else
+#			else
 	return DCLFPulledPixel(input, frontFace, input.DCLFDrawInstance);
-#		endif
+#			endif
 	}
+#		endif  // DCLF_OIT_ACTIVE
 #	endif  // DCLF_FOLIAGE_LIGHT
 #endif      // DCLF_DEPTH_ALPHA
 

@@ -36,6 +36,7 @@ namespace DCLF::Integrations
 	namespace TerrainHelper { Api::Feature Integration(); }
 	namespace HairSpecular { Api::Feature Integration(); }
 	namespace WetnessEffects { Api::Feature Integration(); }
+	namespace OrderIndependentTransparency { Api::Feature Integration(); }
 	// clang-format on
 
 	/** @brief Any thread. In install order. */

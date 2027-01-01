@@ -2,6 +2,7 @@
 // opened the site's run. Its revision is constant, since what it draws comes from its run.
 
 #include "RenderGraph/BufferRefs.h"
+#include "SceneRenderer/Api/OrderIndependentTransparency.h"
 #include "SceneRenderer/Extensions/DeferredRanges.h"
 #include "SceneRenderer/Extensions/FrameBindings.h"
 #include "SceneRenderer/Extensions/ObjectContributors.h"
@@ -41,6 +42,7 @@ namespace SceneRenderer::Direct
 			detail::SitePart part = detail::SitePart::Whole;
 			RenderGraph::DeclaredRefs sequences;  // the recorder pushes refs into these
 			SiteTokens targets;
+			Api::OitMode oitMode = Api::OitMode::Off;
 		};
 
 		struct PreparedSite
@@ -59,18 +61,21 @@ namespace SceneRenderer::Direct
 
 			/** @brief Declares the site's reads, and the targets that are not its colours or main depth. */
 			using DeclareRest = std::function<void(org::PassBuilder&, SiteTokens&)>;
-			SitePass(Site a_site, Textures a_colours, FrameAnchors::Texture a_depth, DeclareRest a_rest, detail::SitePart a_part = detail::SitePart::Whole) :
-				site(a_site), part(a_part), colours(std::move(a_colours)), depth(std::move(a_depth)), rest(std::move(a_rest)) {}
+			SitePass(Site a_site, Textures a_colours, FrameAnchors::Texture a_depth, DeclareRest a_rest, detail::SitePart a_part = detail::SitePart::Whole,
+				Api::OitMode a_oitMode = Api::OitMode::Off) :
+				site(a_site), part(a_part), colours(std::move(a_colours)), depth(std::move(a_depth)), rest(std::move(a_rest)), oitMode(a_oitMode) {}
 
 			SiteBindings Declare(org::PassBuilder& a_builder)
 			{
 				a_builder.PreferQueue(org::QueueKind::Graphics);
 				SiteBindings bindings{ site, part };
+				bindings.targets.oitMode = oitMode;
 				for (const auto& colour : colours)
 					bindings.targets.colours.push_back(colour ? a_builder.RenderTarget(colour).View() : org::DeclaredViewToken{});
 				if (depth)
 					bindings.targets.depth = a_builder.DepthReadWrite(depth).View();
 				rest(a_builder, bindings.targets);
+				bindings.oitMode = bindings.targets.oitMode;
 				// The draws read t117 and t121-t123 through the frame record.
 				FrameValues::Get().DeclareReads(a_builder);
 				// And the batch set's sequences, through the ref every draw's push words carry.
@@ -96,6 +101,8 @@ namespace SceneRenderer::Direct
 			{
 				a_out.push_back(static_cast<std::uint64_t>(site));
 				a_out.push_back(static_cast<std::uint64_t>(part));
+				if (site == Site::Forward)
+					a_out.push_back(static_cast<std::uint64_t>(oitMode));
 			}
 
 			// Once the run's culls and sorts are in, so a worker never waits on the pool work that makes them.
@@ -125,6 +132,9 @@ namespace SceneRenderer::Direct
 					targets.slices[t] = all(tokens.slices[t]);
 				for (const auto& view : tokens.faces)
 					targets.faces.push_back({ view.type, all(view.colours), one(view.depth) });
+				targets.oitMode = tokens.oitMode;
+				for (std::size_t i = 0; i < targets.oitColours.size(); ++i)
+					targets.oitColours[i] = one(tokens.oitColours[i]);
 				for (std::size_t i = 0; i < targets.colours.size(); ++i)
 					if ((a_prepared.noTarget >> i) & 1u)
 						targets.colours[i] = {};
@@ -137,6 +147,7 @@ namespace SceneRenderer::Direct
 			Textures colours;
 			FrameAnchors::Texture depth;
 			DeclareRest rest;
+			Api::OitMode oitMode = Api::OitMode::Off;
 		};
 
 		/** @brief What a main site's draws read by buffer view ref. The recording starts with a full barrier, so this is only for ordering. */
@@ -237,12 +248,31 @@ namespace SceneRenderer::Direct
 			const auto& main = *a_context.Main();
 			if (!conditions.cpuPipeline && !main.pool)
 				return nullptr;
+			const Api::OitMode oitMode = conditions.OitMode();
 			SitePass::DeclareRest reads;
 			if (!conditions.cpuPipeline)
-				reads = [resources = a_context.Main()](org::PassBuilder& a_builder, SiteTokens&) { DeclareMainReads(a_builder, *resources); };
+				reads = [resources = a_context.Main(), oitMode](org::PassBuilder& a_builder, SiteTokens& a_targets) {
+					DeclareMainReads(a_builder, *resources);
+					if (oitMode != Api::OitMode::Off) {
+						Api::OitForwardTokens oitTokens{};
+						if (const auto& hooks = Api::GetOitForwardHooks(); hooks.declareForward)
+							hooks.declareForward(a_builder, oitMode, oitTokens);
+						a_targets.oitMode = oitMode;
+						a_targets.oitColours = oitTokens.colours;
+					}
+				};
 			else
-				reads = [resources = a_context.Main()](org::PassBuilder& a_builder, SiteTokens&) { DeclareColourRecordReads(a_builder, *resources); };
-			return std::make_shared<SitePass>(Site::Forward, ForwardColours(main), main.nativeDepth, std::move(reads));
+				reads = [resources = a_context.Main(), oitMode](org::PassBuilder& a_builder, SiteTokens& a_targets) {
+					DeclareColourRecordReads(a_builder, *resources);
+					if (oitMode != Api::OitMode::Off) {
+						Api::OitForwardTokens oitTokens{};
+						if (const auto& hooks = Api::GetOitForwardHooks(); hooks.declareForward)
+							hooks.declareForward(a_builder, oitMode, oitTokens);
+						a_targets.oitMode = oitMode;
+						a_targets.oitColours = oitTokens.colours;
+					}
+				};
+			return std::make_shared<SitePass>(Site::Forward, ForwardColours(main), main.nativeDepth, std::move(reads), detail::SitePart::Whole, oitMode);
 		}
 
 		/** @brief The shadow site's reads, which order it after the passes that write them. */

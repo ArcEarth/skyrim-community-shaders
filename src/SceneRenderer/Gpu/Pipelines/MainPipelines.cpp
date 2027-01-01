@@ -187,11 +187,15 @@ namespace SceneRenderer
 		const bool member = family != Api::ProgramFamily::Count;
 		const auto keyName = member ? std::string_view(Extensions::ProgramFamilyOf(family).keyName) : std::string_view("lighting");
 		PipelineSpec spec;
-		spec.id = fmt::format("dclf.{}.{:08X}.{:08X}.{:08X}.{:X}.{:016X}", keyName, a_key.vertexDescriptor, a_key.pixelDescriptor, a_key.passDescriptor, a_key.rasterFlags,
-			a_key.vertexLayout);
+		const bool isOitEligible = a_input.oitMode != 0 && RasterForward(a_key.rasterFlags) && !RasterRefraction(a_key.rasterFlags) &&
+		                           !RasterBlockOutHost(a_key.rasterFlags) &&
+		                           (!member || family == Api::ProgramFamily::Effect || family == Api::ProgramFamily::ParticleShader);
+		const std::uint8_t oitMode = isOitEligible ? a_input.oitMode : 0u;
+		spec.id = fmt::format("dclf.{}.{:08X}.{:08X}.{:08X}.{:X}.{:016X}{}", keyName, a_key.vertexDescriptor, a_key.pixelDescriptor, a_key.passDescriptor, a_key.rasterFlags,
+			a_key.vertexLayout, oitMode ? fmt::format(".oit{}", oitMode) : std::string{});
 		spec.what = fmt::format("{}: {}", member ? std::string_view(Extensions::ProgramFamilyOf(family).name) : std::string_view("Lighting"), DescribeKey(a_key));
 		spec.shader = member ? static_cast<const RE::BSShader*>(a_input.familySource[static_cast<std::size_t>(family)]) : a_input.lighting;
-		spec.programs = { ProgramId::Of(a_key) };
+		spec.programs = { ProgramId::Of(a_key, oitMode) };
 		spec.line = MainManifestLine(a_key, a_input.targets, *a_input.frontCCW);
 		if (member && Extensions::FamilyRules(a_key.rasterFlags).deferredRanges) {
 			AddDeferred(a_input, a_key, spec);
@@ -208,9 +212,9 @@ namespace SceneRenderer
 		if (!RasterStateBits(a_key.rasterFlags))
 			state = EngineState{ .blend = state.blend };
 		spec.build = [device = device, layout = layout->GetHandle(), zLayout = zLayout->GetHandle(), key = a_key, formats = a_input.targets, state,
-						 frontCCW = *a_input.frontCCW](const ProgramList& a_programs) {
+						 frontCCW = *a_input.frontCCW, oitMode](const ProgramList& a_programs) {
 			const auto own = a_programs.front()->ForBuild();
-			return Build(device, layout, zLayout, key, own, formats, state, frontCCW);
+			return Build(device, layout, zLayout, key, own, formats, state, frontCCW, oitMode);
 		};
 		return spec;
 	}
@@ -417,8 +421,52 @@ namespace SceneRenderer
 		plain.Create(a_device, a_out, a_name);
 	}
 
+	namespace
+	{
+		template <class PipelineDesc>
+		void ConfigureOitDesc(PipelineDesc& a_oitDesc, std::uint8_t a_oitMode)
+		{
+			a_oitDesc.depth.ds.depthWrite = false;
+			a_oitDesc.depth.ds.depthEnable = true;
+			a_oitDesc.depth.ds.depthFunc = rhi::CompareOp::LessEqual;
+			a_oitDesc.targets = {};
+			a_oitDesc.blend = {};
+			if (a_oitMode == 2) {
+				// WBOIT: 3 RGBA16F MRT targets with independent blend.
+				a_oitDesc.blend.bs.independentBlend = true;
+				a_oitDesc.blend.bs.numAttachments = 3;
+				for (int i = 0; i < 3; ++i)
+					a_oitDesc.targets.rt.formats[i] = rhi::Format::R16G16B16A16_Float;
+				a_oitDesc.targets.rt.count = 3;
+				for (int i : { 0, 1 }) {
+					auto& rt = a_oitDesc.blend.bs.attachments[i];
+					rt.enable = true;
+					rt.srcColor = rhi::BlendFactor::One;
+					rt.dstColor = rhi::BlendFactor::One;
+					rt.colorOp = rhi::BlendOp::Add;
+					rt.srcAlpha = rhi::BlendFactor::One;
+					rt.dstAlpha = rhi::BlendFactor::One;
+					rt.alphaOp = rhi::BlendOp::Add;
+					rt.writeMask = rhi::ColorWriteEnable::All;
+				}
+				auto& rev = a_oitDesc.blend.bs.attachments[2];
+				rev.enable = true;
+				rev.srcColor = rhi::BlendFactor::Zero;
+				rev.dstColor = rhi::BlendFactor::SrcColor;
+				rev.colorOp = rhi::BlendOp::Add;
+				rev.srcAlpha = rhi::BlendFactor::One;
+				rev.dstAlpha = rhi::BlendFactor::One;
+				rev.alphaOp = rhi::BlendOp::Min;
+				rev.writeMask = static_cast<rhi::ColorWriteEnable>(rhi::ColorWriteEnable::R | rhi::ColorWriteEnable::G | rhi::ColorWriteEnable::A);
+			} else {
+				// PPLL / Visualize: 0 colour targets, UAV writes in pixel shader.
+				a_oitDesc.blend.bs.numAttachments = 0;
+			}
+		}
+	}
+
 	org::services::PipelinePayload DrawPipelines::Impl::BuildForwardOrDecal(rhi::Device a_device, rhi::PipelineLayoutHandle a_layout, rhi::PipelineLayoutHandle a_zLayout,
-		const PipelineKey& a_key, const ShaderProgram& a_program, const TargetFormats& a_targets, const EngineState& a_state, bool a_frontCCW)
+		const PipelineKey& a_key, const ShaderProgram& a_program, const TargetFormats& a_targets, const EngineState& a_state, bool a_frontCCW, std::uint8_t a_oitMode)
 	{
 		const auto keyName = Extensions::ProgramFamilyOf(KeyFamily(a_key.rasterFlags)).keyName;
 		const auto &vertex = a_program[StageRole::PushedVertex].Reflection(), &pixel = a_program[StageRole::PushedPixel].Reflection();
@@ -455,6 +503,11 @@ namespace SceneRenderer
 		if (!DrawPipelines::Get().impl->d3d12)
 			desc.Create(a_device, built->pipelines[kColorVariant], fmt::format("{} color", keyName));
 		BuildPulledColour(a_device, a_zLayout, a_program[StageRole::Vertex], a_program[StageRole::Pixel], desc, fmt::format("{} pulled color", keyName), built->pulledColour);
+		if (a_oitMode != 0 && !a_program[StageRole::OitPixel].empty()) {
+			PipelineDesc oitDesc = desc;
+			ConfigureOitDesc(oitDesc, a_oitMode);
+			BuildPulledColour(a_device, a_zLayout, a_program[StageRole::Vertex], a_program[StageRole::OitPixel], oitDesc, fmt::format("{} pulled oit", keyName), built->pulledOitColour);
+		}
 		// The decal depth pass draws the opaque group, which writes depth.
 		if (decalGroup == 1) {
 			desc.depth.ds.depthWrite = true;
@@ -566,10 +619,10 @@ namespace SceneRenderer
 	}
 
 	org::services::PipelinePayload DrawPipelines::Impl::Build(rhi::Device a_device, rhi::PipelineLayoutHandle a_layout, rhi::PipelineLayoutHandle a_zLayout, PipelineKey a_key,
-		const ShaderProgram& a_program, TargetFormats a_targets, EngineState a_state, bool a_frontCCW)
+		const ShaderProgram& a_program, TargetFormats a_targets, EngineState a_state, bool a_frontCCW, std::uint8_t a_oitMode)
 	{
 		if (KeyFamily(a_key.rasterFlags) != Api::ProgramFamily::Count)
-			return BuildForwardOrDecal(a_device, a_layout, a_zLayout, a_key, a_program, a_targets, a_state, a_frontCCW);
+			return BuildForwardOrDecal(a_device, a_layout, a_zLayout, a_key, a_program, a_targets, a_state, a_frontCCW, a_oitMode);
 		DCLF_ZONE("CS.DCLF.Pipelines.BuildMain");
 		const auto &vertex = a_program[StageRole::PushedVertex].Reflection(), &pixel = a_program[StageRole::PushedPixel].Reflection(), &depthPixel = a_program[StageRole::PushedDepthPixel].Reflection();
 		CheckBindings(vertex, false);
@@ -629,6 +682,12 @@ namespace SceneRenderer
 		                                                                   "main";
 		BuildPulledColour(a_device, a_zLayout, a_program[StageRole::Vertex], a_program[StageRole::Pixel], colour, fmt::format("Lighting {} {} pulled color", kind, keyName),
 			built->pulledColour);
+		if (a_oitMode != 0 && !a_program[StageRole::OitPixel].empty()) {
+			PipelineDesc oitDesc = colour;
+			ConfigureOitDesc(oitDesc, a_oitMode);
+			BuildPulledColour(a_device, a_zLayout, a_program[StageRole::Vertex], a_program[StageRole::OitPixel], oitDesc,
+				fmt::format("Lighting {} {} pulled oit", kind, keyName), built->pulledOitColour);
+		}
 
 		PipelineDesc depth(a_layout, a_program[StageRole::PushedVertex], a_program[StageRole::PushedDepthPixel], a_targets.depth);
 		depth.MainRaster(a_key, a_state, a_frontCCW);
@@ -801,13 +860,14 @@ namespace SceneRenderer
 		for (std::uint32_t i = 0; i < count; ++i)
 			for (const auto& pipeline : builtAt(i).pulledDeferred)
 				anyDeferred = anyDeferred || pipeline;
-		for (auto* handles : { &state.plainColour, &state.plainDepth, &state.colour, &state.depth })
+		for (auto* handles : { &state.plainColour, &state.plainOitColour, &state.plainDepth, &state.colour, &state.depth })
 			handles->reserve(count);
 		for (std::uint32_t i = 0; i < count; ++i) {
 			const auto& built = builtAt(i);
 			state.colour.push_back(handleOf(built.pipelines[kColorVariant]));
 			state.depth.push_back(handleOf(built.pipelines[kDepthVariant]));
 			state.plainColour.push_back(handleOf(built.pulledColour));
+			state.plainOitColour.push_back(handleOf(built.pulledOitColour));
 			state.foliagePose.push_back(handleOf(built.foliagePose));
 			state.foliageLight.push_back(handleOf(built.foliageLight));
 			if (built.foliageLight)

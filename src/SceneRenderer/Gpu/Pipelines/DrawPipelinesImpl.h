@@ -478,6 +478,7 @@ namespace SceneRenderer
 			bool discards = false;
 			std::shared_ptr<const ZPipelines> z;  // null for a program family's key
 			rhi::PipelinePtr pulledColour;
+			rhi::PipelinePtr pulledOitColour;
 			rhi::PipelinePtr pulledDecalDepth;
 			// The foliage visibility path's: the depth pipeline that also writes IDs, and the compute pipelines. All three or none.
 			rhi::PipelinePtr foliageIds, foliagePose, foliageLight;
@@ -555,6 +556,8 @@ namespace SceneRenderer
 			std::array<DeferredTargets, Api::kDeferredRanges> deferredTargets{};
 			DXGI_FORMAT refractionFormat = DXGI_FORMAT_UNKNOWN;
 			std::uint8_t refractionWriteMask = 0xF;
+			// 0 = Off, 1 = PPLL, 2 = WBOIT (Api::OitStageModeOf).
+			std::uint8_t oitMode = 0;
 		};
 		org::async::LatestSlot<FrameInput> inputSlot;
 		FrameInput renderInput;
@@ -1119,7 +1122,7 @@ namespace SceneRenderer
 		}
 		/** @brief A forward or decal key's pipelines. */
 		static org::services::PipelinePayload BuildForwardOrDecal(rhi::Device a_device, rhi::PipelineLayoutHandle a_layout, rhi::PipelineLayoutHandle a_zLayout,
-			const PipelineKey& a_key, const ShaderProgram& a_program, const TargetFormats& a_targets, const EngineState& a_state, bool a_frontCCW);
+			const PipelineKey& a_key, const ShaderProgram& a_program, const TargetFormats& a_targets, const EngineState& a_state, bool a_frontCCW, std::uint8_t a_oitMode);
 		/** @brief a_key's Z-prepass pipelines, shared with every live build of the same key. Throws on failure. */
 		static std::shared_ptr<const ZPipelines> ZPipelinesOf(rhi::Device a_device, const ZPipelineKey& a_key, const PipelineDesc& a_depth, const StageBinary& a_stage,
 			DXGI_FORMAT a_depthFormat, const std::string& a_name);
@@ -1130,7 +1133,7 @@ namespace SceneRenderer
 			const PipelineDesc& a_colour, std::string_view a_name, rhi::PipelinePtr& a_out);
 
 		static org::services::PipelinePayload Build(rhi::Device a_device, rhi::PipelineLayoutHandle a_layout, rhi::PipelineLayoutHandle a_zLayout, PipelineKey a_key,
-			const ShaderProgram& a_program, TargetFormats a_targets, EngineState a_state, bool a_frontCCW);
+			const ShaderProgram& a_program, TargetFormats a_targets, EngineState a_state, bool a_frontCCW, std::uint8_t a_oitMode);
 
 		struct DeferredRangeBuild
 		{

@@ -42,6 +42,7 @@ struct PerformanceOverlay;
 struct WetnessEffects;
 struct WindFeature;
 struct ExtendedTranslucency;
+struct OrderIndependentTransparency;
 struct Upscaling;
 class Profiler;
 struct CSEditor;
@@ -140,6 +141,7 @@ namespace globals
 		extern WetnessEffects wetnessEffects;
 		extern WindFeature wind;
 		extern ExtendedTranslucency extendedTranslucency;
+		extern OrderIndependentTransparency orderIndependentTransparency;
 		extern Upscaling upscaling;
 		extern HDRDisplay hdrDisplay;
 		extern Effects11 effects11;

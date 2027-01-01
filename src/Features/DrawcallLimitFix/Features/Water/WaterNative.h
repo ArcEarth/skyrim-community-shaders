@@ -19,6 +19,7 @@ namespace DCLF::Features::Water::Native
 		std::uint32_t depthFormat = 0;
 		const void* directionalShadow = nullptr;  // Family::LitHeaders::kDirectionalShadowBytes, the batch's t98 record
 		Integrations::PhysicalSky::LatchedHandles physSky{};
+		std::array<std::uint32_t, 2> oitTextures{};
 	};
 
 	/**

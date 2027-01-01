@@ -109,6 +109,8 @@ namespace SceneRenderer::Direct
 				return At(main->zMarkPipelines, At(main->zGroups, index, ~0u));
 			case RecordPass::Colour:
 				return At(main->plainColour, index);
+			case RecordPass::OitColour:
+				return At(main->plainOitColour, index);
 			case RecordPass::DecalDepth:
 				return At(main->plainDepth, index);
 			case RecordPass::WaterMask:
@@ -387,7 +389,7 @@ namespace SceneRenderer::Direct
 
 	bool BeginList(RecordContext& a_context)
 	{
-		a_context.pass = a_context.markRef ? RecordPass::FocusMark : PassOf(a_context.view, a_context.depthPass);
+		a_context.pass = a_context.markRef ? RecordPass::FocusMark : a_context.oitPass ? RecordPass::OitColour : PassOf(a_context.view, a_context.depthPass);
 		a_context.boundBucket = ~0u;
 		a_context.boundPipeline = {};
 		a_context.stencilRef = ~0u;
@@ -585,7 +587,7 @@ namespace SceneRenderer::Direct
 		std::sort(draws.begin(), draws.end(), Before);
 		std::vector<StagedForwardDraw> sorted(draws.size());
 		for (std::size_t i = 0; i < draws.size(); ++i)
-			sorted[i] = { draws[i].bucket, draws[i].sequence, draws[i].objectWord };
+			sorted[i] = { draws[i].bucket, draws[i].sequence, draws[i].objectWord, draws[i].depth, draws[i].phase };
 		return sorted;
 	}
 

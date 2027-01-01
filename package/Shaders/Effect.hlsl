@@ -1700,15 +1700,56 @@ PS_OUTPUT DCLFPulledPixel(PS_INPUT input, uint a_instance)
 
 // Keyed on a wave-uniform instance, so a quad's lanes take one pass together. With DCLF_UNKEYED_DRAWS each lane shades its own draw, and every
 // ref, texture and sampler index is non-uniform (ShaderPrograms.cpp).
+#		if defined(DCLF_BINDLESS) && defined(OIT) && (OIT == 1 || OIT == 3) && !defined(DEFERRED)
+#			define OIT_WRITE_DEPTH 0
+#			include "OIT/OITCapture.hlsli"
+#			if OIT == 3
+struct PS_OIT_OUTPUT
+{
+	float4 AccumFront: SV_Target0;
+	float4 AccumAll: SV_Target1;
+	float4 Revealage: SV_Target2;
+};
+[earlydepthstencil]
+PS_OIT_OUTPUT main(PS_INPUT input)
+{
+	PS_OUTPUT psout = (PS_OUTPUT)0;
+#				if !defined(DCLF_UNKEYED_DRAWS)
+	DCLF_FOR_EACH_DRAW(input.DCLFDrawInstance, psout = DCLFPulledPixel(input, drawInstance));
+#				else
+	psout = DCLFPulledPixel(input, input.DCLFDrawInstance);
+#				endif
+	WBOITResult oitRes = OIT_CaptureWBOIT(int2(input.Position.xy), psout.Diffuse, input.Position.z);
+	PS_OIT_OUTPUT oitOut;
+	oitOut.AccumFront = oitRes.accumFront;
+	oitOut.AccumAll = oitRes.accumAll;
+	oitOut.Revealage = oitRes.revealage;
+	return oitOut;
+}
+#			else
+[earlydepthstencil]
+void main(PS_INPUT input)
+{
+	PS_OUTPUT psout = (PS_OUTPUT)0;
+#				if !defined(DCLF_UNKEYED_DRAWS)
+	DCLF_FOR_EACH_DRAW(input.DCLFDrawInstance, psout = DCLFPulledPixel(input, drawInstance));
+#				else
+	psout = DCLFPulledPixel(input, input.DCLFDrawInstance);
+#				endif
+	OIT_Capture(int2(input.Position.xy), psout.Diffuse, input.Position.z);
+}
+#			endif
+#		else
 PS_OUTPUT main(PS_INPUT input)
 {
-#		if !defined(DCLF_UNKEYED_DRAWS)
+#			if !defined(DCLF_UNKEYED_DRAWS)
 	PS_OUTPUT psout = (PS_OUTPUT)0;
 	DCLF_FOR_EACH_DRAW(input.DCLFDrawInstance, psout = DCLFPulledPixel(input, drawInstance));
 	return psout;
-#		else
+#			else
 	return DCLFPulledPixel(input, input.DCLFDrawInstance);
-#		endif
+#			endif
 }
+#		endif
 #	endif  // DCLF_PULLED
 #endif

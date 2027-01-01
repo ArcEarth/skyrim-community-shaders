@@ -519,6 +519,8 @@ namespace SceneRenderer
 			addDefine(a_stage.foliage == FoliageStage::Light, DxilStages::kFoliageLightDefine);
 			addDefine(a_stage.foliage == FoliageStage::Light && FoliageVisibility::Checked(), L"DCLF_FOLIAGE_CHECK");
 			addDefine(colourPixel && a_stage.lateDepth, L"DCLF_LATE_DEPTH");
+			addDefine(colourPixel && a_stage.oitMode == 1, L"OIT", L"1");
+			addDefine(colourPixel && a_stage.oitMode == 2, L"OIT", L"3");
 			if (a_pixel && a_stage.pixelView)
 				addDefine(true, Widen(std::string(Extensions::ViewEntryOf(Api::ViewSetAt(a_stage.pixelView - 1u)).keys.pixelDefine)));
 			// On D3D12 a pulled build also reads the pass's bindings itself, rewritten by DxilStages before it compiles.
@@ -605,7 +607,7 @@ namespace SceneRenderer
 
 		// StageKeyOf's first word: the descriptor, then these fields and the families' bits (ProgramFamilySlots.h, DrawFamilyLaneSlots.h).
 		constexpr std::uint32_t kStagePixelBit = 32, kStageDepthBit = 33, kStageUtilityBit = 34, kStagePulledBit = 35, kStageLiteralsShift = 40, kStageDepthTexBit = 48,
-								kStageDepthAlphaBit = 49, kStageLateDepthBit = 50, kStagePixelViewShift = 51, kStageFoliageShift = 57;
+								kStageDepthAlphaBit = 49, kStageLateDepthBit = 50, kStagePixelViewShift = 51, kStageFoliageShift = 57, kStageOitShift = 59;
 
 		/** @brief For messages. */
 		std::string StageName(const StageKey& a_key)
@@ -652,6 +654,7 @@ namespace SceneRenderer
 			take(std::uint64_t{ kLiteralBoth } << kStageLiteralsShift);
 			take(kStagePixelViewMask << kStagePixelViewShift);
 			take(std::uint64_t{ 3 } << kStageFoliageShift);
+			take(std::uint64_t{ 3 } << kStageOitShift);
 			for (const auto& slot : kProgramFamilySlots)
 				take(slot.stageKeyBit);
 			for (const auto& slot : kDrawFamilyLaneSlots)
@@ -676,7 +679,8 @@ namespace SceneRenderer
 						 (std::uint64_t(literals) << kStageLiteralsShift) | (std::uint64_t(pulled && a_stage.depthTex) << kStageDepthTexBit) |
 						 (std::uint64_t(pulled && a_stage.depthAlpha) << kStageDepthAlphaBit) |
 						 (std::uint64_t(a_stage.pixel && !a_stage.depth && a_stage.lateDepth) << kStageLateDepthBit) |
-						 (std::uint64_t(a_stage.pixel ? a_stage.pixelView : 0u) << kStagePixelViewShift) | (std::uint64_t(a_stage.foliage) << kStageFoliageShift),
+						 (std::uint64_t(a_stage.pixel ? a_stage.pixelView : 0u) << kStagePixelViewShift) | (std::uint64_t(a_stage.foliage) << kStageFoliageShift) |
+						 (std::uint64_t(a_stage.pixel ? a_stage.oitMode : 0u) << kStageOitShift),
 				runtime };
 		}
 
@@ -717,12 +721,27 @@ namespace SceneRenderer
 						// A compute stage tests no depth of its own.
 						add(StageRole::FoliageLight, pulledPixel, FoliageStage::Light);
 					}
+					if (descriptors.oitMode != 0) {
+						auto oitPixel = pulledPixel;
+						oitPixel.lateDepth = false;
+						oitPixel.oitMode = static_cast<std::uint8_t>(descriptors.oitMode);
+						list.push_back({ StageRole::OitPixel, oitPixel });
+					}
 					return list;
 				}
 			case ProgramKind::Family:
-				// Water's vertex stage reads the vertex descriptor.
-				return { { StageRole::PushedVertex, { false, v } }, { StageRole::PushedPixel, { true, p } },
-					{ StageRole::Vertex, { false, v, false, true, kLiteralVertex, rv, rp } }, { StageRole::Pixel, pulledPixel } };
+				{
+					// Water's vertex stage reads the vertex descriptor.
+					std::vector<RoleStage> list{ { StageRole::PushedVertex, { false, v } }, { StageRole::PushedPixel, { true, p } },
+						{ StageRole::Vertex, { false, v, false, true, kLiteralVertex, rv, rp } }, { StageRole::Pixel, pulledPixel } };
+					if (descriptors.oitMode != 0) {
+						auto oitPixel = pulledPixel;
+						oitPixel.lateDepth = false;
+						oitPixel.oitMode = static_cast<std::uint8_t>(descriptors.oitMode);
+						list.push_back({ StageRole::OitPixel, oitPixel });
+					}
+					return list;
+				}
 			case ProgramKind::Shadow:
 				return { { StageRole::Vertex, { false, v } }, { StageRole::Pixel, { true, p } } };
 			case ProgramKind::Forward:
@@ -754,12 +773,12 @@ namespace SceneRenderer
 		}
 	}
 
-	ProgramId ProgramId::Of(const PipelineKey& a_key)
+	ProgramId ProgramId::Of(const PipelineKey& a_key, std::uint32_t a_oitMode)
 	{
 		const auto family = KeyFamily(a_key.rasterFlags);
 		const bool member = family != Api::ProgramFamily::Count;
 		return { member ? ProgramKind::Family : ProgramKind::Lighting, member ? static_cast<std::uint32_t>(family) : 0u,
-			{ a_key.vertexDescriptor, a_key.pixelDescriptor, a_key.runtimeVertex, a_key.runtimePixel, !member && ShaderPrograms::LateDepthOf(a_key) ? 1u : 0u } };
+			{ a_key.vertexDescriptor, a_key.pixelDescriptor, a_key.runtimeVertex, a_key.runtimePixel, !member && ShaderPrograms::LateDepthOf(a_key) ? 1u : 0u, 0u, a_oitMode } };
 	}
 
 	std::string ShaderPrograms::SourcePathOf(const RE::BSShader& a_shader)

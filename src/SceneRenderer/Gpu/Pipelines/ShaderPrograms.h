@@ -60,6 +60,8 @@ namespace SceneRenderer
 		// The index plus one of the view set whose define the stage has (ViewKeyRule::pixelDefine), or 0.
 		std::uint8_t pixelView = 0;
 		FoliageStage foliage = FoliageStage::None;
+		// 0 = Off, 1 = PPLL (OIT=1), 2 = WBOIT (OIT=3).
+		std::uint8_t oitMode = 0;
 	};
 
 	/** @brief A key's lookup descriptors, and the runtime ones its pulled stages are compiled for. */
@@ -70,6 +72,7 @@ namespace SceneRenderer
 		// Bits of ShaderStageSpec, as words so the hash covers no padding.
 		std::uint32_t lateDepth = 0;
 		std::uint32_t pixelView = 0;
+		std::uint32_t oitMode = 0;
 
 		bool operator==(const ProgramDescriptors&) const = default;
 	};
@@ -93,7 +96,7 @@ namespace SceneRenderer
 		ProgramDescriptors descriptors;  // none for a draw family. Utility's technique is both lookup descriptors.
 
 		/** @brief A main pipeline's. */
-		static ProgramId Of(const PipelineKey& a_key);
+		static ProgramId Of(const PipelineKey& a_key, std::uint32_t a_oitMode = 0);
 		static ProgramId Shadow(std::uint32_t a_technique) { return { ProgramKind::Shadow, 0, { a_technique, a_technique } }; }
 		static ProgramId Forward(const ProgramDescriptors& a_descriptors) { return { ProgramKind::Forward, 0, a_descriptors }; }
 		static ProgramId DrawFamily(Api::DrawFamily a_family) { return { ProgramKind::DrawFamily, static_cast<std::uint32_t>(a_family), {} }; }
@@ -169,6 +172,7 @@ namespace SceneRenderer
 		FoliageIdPixel,
 		FoliagePose,
 		FoliageLight,
+		OitPixel,
 		Count
 	};
 

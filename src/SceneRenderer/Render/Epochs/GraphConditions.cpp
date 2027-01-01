@@ -3,6 +3,7 @@
 #include "RenderGraph/BuildManager.h"
 #include "RenderGraph/Frame/BoundaryCheck.h"
 #include "RenderGraph/Frame/Variables.h"
+#include "SceneRenderer/Api/OrderIndependentTransparency.h"
 #include "SceneRenderer/Gpu/Pipelines/DrawPipelines.h"
 #include "SceneRenderer/Observe/ReportEvents.h"
 #include "SceneRenderer/Render/Epochs/BuildState.h"
@@ -87,6 +88,10 @@ namespace SceneRenderer::Draws
 		// Frames keep the old graphs until a Begin adopts a scene recorded on the new ones, with these conditions.
 		next.cpuPipeline = CpuPipelineForCell(PipelineSetting().Adopted(), next.interior);
 		next.objectPicture = !next.cpuPipeline && DCLF::Diagnostics::objectPicture.wanted && DCLF::Diagnostics::objectPicture.wanted();
+		const auto& oitHooks = Api::GetOitForwardHooks();
+		const auto oitMode = oitHooks.activeMode ? oitHooks.activeMode() : Api::OitMode::Off;
+		const bool oitWriteDepth = oitHooks.activeWriteDepth && oitHooks.activeWriteDepth();
+		next.oit = static_cast<std::uint8_t>((static_cast<std::uint8_t>(oitMode) & 0x3u) | (oitWriteDepth ? 0x4u : 0u));
 		if (next == requested)
 			return;
 		logger::info("[DCLF] graph conditions: {} cell, {}, {} pipeline{}; the graph is rebuilt", next.interior ? "interior" : "exterior",

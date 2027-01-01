@@ -9,6 +9,7 @@
 #include "Utils/Zones.h"
 
 #include "Features/DrawcallLimitFix/SceneRendererNames.h"
+#include "Features/OrderIndependentTransparency/OrderIndependentTransparencyPasses.h"
 #include "Features/UnifiedWater/WorldFlowMap.h"
 #include "Globals.h"
 #include "RenderGraph/Fatal.h"
@@ -244,6 +245,8 @@ namespace DCLF::Features::Water::WaterDraws
 			// t1: the engine copies kMAIN before the water draws.
 			a_inputs.AddEngineCopy(Colour::kMAIN);
 			a_inputs.Add(WaterFlowMap::kId);
+			a_inputs.Add(OrderIndependentTransparencyPasses::kAlphaOnlyId);
+			a_inputs.Add(OrderIndependentTransparencyPasses::kAlphaDepthId);
 		}
 
 		DrawsState& GetState()

@@ -26,6 +26,7 @@
 #include "Features/LODBlending.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
+#include "Features/OrderIndependentTransparency.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
@@ -115,6 +116,7 @@ namespace globals
 		WetnessEffects wetnessEffects{};
 		WindFeature wind{};
 		ExtendedTranslucency extendedTranslucency{};
+		OrderIndependentTransparency orderIndependentTransparency{};
 		Upscaling upscaling{};
 		HDRDisplay hdrDisplay{};
 		Effects11 effects11{};

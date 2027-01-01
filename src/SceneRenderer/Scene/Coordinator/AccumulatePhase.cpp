@@ -267,6 +267,36 @@ namespace SceneRenderer::Scene
 		if (!Extensions::FamilyRules(key.rasterFlags).kind && !RasterRefraction(key.rasterFlags) &&
 			(SIE::ShaderCache::GetLightingTechnique(key.runtimeVertex) == SIE::ShaderCache::LightingShaderTechniques::TreeAnim || ((key.rasterFlags & kRasterTwoSided) && !decal)))
 			permutation.extraShaderDescriptor |= static_cast<std::uint32_t>(State::ExtraShaderDescriptors::LeafCards);
+		// Stamp OIT blend/depth flags (bits 12..14) on non-refraction forward keys for Lighting, Effect, and ParticleShader.
+		// Must run even when rules.rawPermutation is true (Effect and ParticleShader).
+		if (RasterForward(key.rasterFlags) && !RasterRefraction(key.rasterFlags)) {
+			const auto fam = Extensions::FamilyRules(key.rasterFlags).kind;
+			const bool isOitFamily = !fam || (key.rasterFlags & (kRasterEffect | kRasterParticleShader));
+			if (isOitFamily) {
+				constexpr std::uint32_t kOitShift = 12u;
+				constexpr std::uint32_t kOitAdditive = 0x1u;
+				constexpr std::uint32_t kOitMult = 0x2u;
+				constexpr std::uint32_t kOitMultAlpha = 0x3u;
+				constexpr std::uint32_t kOitDepthWrite = 0x4u;
+				std::uint32_t oitFlags = 0u;
+				if (alphaBlending) {
+					const auto src = static_cast<RE::NiAlphaProperty::AlphaFunction>((alpha->flags >> 1) & 0xFu);
+					const auto dst = static_cast<RE::NiAlphaProperty::AlphaFunction>((alpha->flags >> 5) & 0xFu);
+					if (dst == RE::NiAlphaProperty::AlphaFunction::kOne) {
+						oitFlags |= kOitAdditive;
+					} else if (src == RE::NiAlphaProperty::AlphaFunction::kDestColor && dst == RE::NiAlphaProperty::AlphaFunction::kZero) {
+						oitFlags |= kOitMult;
+					} else if (src == RE::NiAlphaProperty::AlphaFunction::kZero && dst == RE::NiAlphaProperty::AlphaFunction::kSrcColor) {
+						oitFlags |= kOitMult;
+					} else if (src == RE::NiAlphaProperty::AlphaFunction::kZero && dst == RE::NiAlphaProperty::AlphaFunction::kInvSrcAlpha) {
+						oitFlags |= kOitMultAlpha;
+					}
+				}
+				if (key.rasterFlags & kRasterForwardDepthWrite)
+					oitFlags |= kOitDepthWrite;
+				permutation.extraFeatureDescriptor = (permutation.extraFeatureDescriptor & ~(0xFu << kOitShift)) | (oitFlags << kOitShift);
+			}
+		}
 		tables.permutations[slot] = permutation;
 		tables.pipelineBindingVersion[slot] = tables.NextVersion();
 		return slot;

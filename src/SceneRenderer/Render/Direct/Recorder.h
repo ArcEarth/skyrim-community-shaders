@@ -104,6 +104,7 @@ namespace SceneRenderer::Direct
 		WaterMask,     // deferred range 0's pipelines (IndirectState::deferred or deferredAlternate), each with its stencil reference
 		WaterSurface,  // deferred range 1's
 		FocusMark,     // the focus marks (IndirectState::zMarkPipelines by zGroups), with the view's stencil reference
+		OitColour,     // the pulled OIT forward capture pipelines (IndirectState::plainOitColour)
 	};
 
 	/** @brief The main draw of a draw family that the frame draws. */
@@ -168,6 +169,7 @@ namespace SceneRenderer::Direct
 		// Whether colour or depth draws use the keys' own pipelines under the main layout, and whether that layout is bound.
 		bool pushedColour = false;
 		bool mainLayoutBound = false;
+		bool oitPass = false;
 		std::uint32_t drawn = 0;
 		// sameBinds: binds of the pipeline already bound, for another bucket.
 		std::uint32_t binds = 0, sameBinds = 0, pushes = 0, indirects = 0;
@@ -199,6 +201,8 @@ namespace SceneRenderer::Direct
 	struct StagedForwardDraw
 	{
 		std::uint32_t bucket = 0, sequence = 0, objectWord = 0;
+		float depth = 0.0f;
+		std::uint32_t phase = 1;
 	};
 
 	/**

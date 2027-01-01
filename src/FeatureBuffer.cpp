@@ -20,6 +20,7 @@
 #include "Features/LODBlending.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
+#include "Features/OrderIndependentTransparency.h"
 #include "Features/PhysicalSky.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/ProceduralSun.h"
@@ -75,7 +76,8 @@ namespace
 			ViewAtmosphereBufferData(),
 			globals::features::proceduralSun.GetCommonBufferData(),
 			globals::features::proceduralAurora.GetCommonBufferData(),
-			globals::features::atmosphericOptics.GetCommonBufferData()
+			globals::features::atmosphericOptics.GetCommonBufferData(),
+			globals::features::orderIndependentTransparency.GetCommonBufferData()
 		};
 	}
 
@@ -96,6 +98,8 @@ namespace
 		std::get<Skylighting::SkylightingCB>(a_blocks) = globals::features::skylighting.GetCommonBufferData(a_inWorld);
 		// The reflection faces capture the clouds, and their copy is queued after them.
 		std::get<CloudShadows::GpuSettings>(a_blocks).occlusionCurrent = globals::features::cloudShadows.OcclusionCurrent() ? 1.0f : 0.0f;
+		// OIT buffer slots and extent follow the adopted revision's buffers.
+		std::get<OrderIndependentTransparency::FeatureCB>(a_blocks) = globals::features::orderIndependentTransparency.GetCommonBufferData();
 	}
 
 	constexpr std::size_t kPackedBytes = []<class... Ts>(std::type_identity<std::tuple<Ts...>>) {

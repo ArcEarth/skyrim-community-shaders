@@ -31,6 +31,8 @@ namespace SceneRenderer::Api
 		std::uint32_t textureRegister = ~0u;
 		void (*select)(FrameBindingSelect& a_select) = nullptr;
 		FrameRowSetId rowSet{};
+		// Also readable by the vertex stages.
+		bool vertex = false;
 	};
 
 	/** @brief Most published graph ids one frame texture may list. */

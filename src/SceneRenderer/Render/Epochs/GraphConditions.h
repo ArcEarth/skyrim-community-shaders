@@ -3,6 +3,8 @@
 // The frame facts that decide which passes the graph has. A pass with nothing to do still costs its dispatch and barriers, so it is left
 // out.
 
+#include "SceneRenderer/Api/OrderIndependentTransparency.h"
+
 #include <cstdint>
 
 namespace SceneRenderer
@@ -24,8 +26,14 @@ namespace SceneRenderer::Draws
 		bool cpuPipeline = false;
 		// A capture takes its object picture (Diagnostics::ObjectPicture).
 		bool objectPicture = false;
+		// Packed OIT state: bits 0..1 = Api::OitMode, bit 2 = writeDepth.
+		std::uint8_t oit = 0;
 		bool operator==(const GraphConditions&) const = default;
+
+		Api::OitMode OitMode() const { return static_cast<Api::OitMode>(oit & 0x3u); }
+		bool OitWriteDepth() const { return (oit & 0x4u) != 0u; }
 	};
+	static_assert(sizeof(GraphConditions) == 4);
 
 	enum class GpuPipelineSupport : std::uint8_t
 	{

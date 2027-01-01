@@ -144,8 +144,8 @@ namespace RenderGraph::Engine::ImageSpace
 					d.inputs[0] = v == 2 ? Owned(world.ssrMask) : Normals(v);
 					d.inputs[1] = Engine(T::kMAIN);
 					d.inputs[2] = mainDepth;
-					// The engine binds kMAIN_ONLY_ALPHA, which nothing draws into here.
-					d.Read(3, StepTexture::Engine(kDefaultTextureInput | 0), { 0, 1 });
+					// Reads OIT's published alpha-only history target when registered, else null/unused.
+					d.Read(3, StepTexture::Published("cs.oit.alpha-only"), { 0, 1 });
 					d.inputs[4] = reflections;
 					d.samplers[1] = { 0, 1 };
 					d.permutation = key.ssr ? kSsrPermutation : 0u;

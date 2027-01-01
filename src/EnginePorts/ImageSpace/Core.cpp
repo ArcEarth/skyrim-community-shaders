@@ -24,6 +24,7 @@
 #include "RenderGraph/Frame/Declare.h"
 #include "RenderGraph/Frame/ProgramSet.h"
 #include "RenderGraph/FrameAnchors.h"
+#include "RenderGraph/PublishedResources.h"
 #include "RenderGraph/RasterProgram.h"
 #include "RenderGraph/RenderGraphRuntime.h"
 #include "RenderGraph/RunGate.h"
@@ -469,7 +470,7 @@ namespace RenderGraph::Engine::ImageSpace
 		if (a_slot >= kMaxSlots || (effect.cubes & (1u << a_slot)))
 			return false;
 		const auto name = a_spec.key.inputs[a_slot];
-		return a_spec.inputs[a_slot] || (name >= 0 && (name & kLatchSourceInput));
+		return a_spec.inputs[a_slot] || !a_spec.publishedInputs[a_slot].empty() || (name >= 0 && (name & kLatchSourceInput));
 	}
 
 	Frame::ProgramSet<rhi::Format, RasterProgram>& CapturePrograms()
@@ -555,8 +556,12 @@ namespace RenderGraph::Engine::ImageSpace
 		// A latched slot has no SRV entry.
 		const auto latched = LatchedSlots(spec.key.effect, spec.permutation);
 		for (std::uint32_t slot = 0; slot < effect.slots; ++slot)
-			if (!(latched & (1u << slot)))
-				bindings.push_back(spec.inputs[slot] ? AnchorPasses::Bind::Srv(spec.inputs[slot], MipOfName(spec.key.inputs[slot])) : AnchorPasses::Bind::Unused());
+			if (!(latched & (1u << slot))) {
+				if (!spec.publishedInputs[slot].empty())
+					bindings.push_back(PublishedResources::IsRegistered(spec.publishedInputs[slot]) ? AnchorPasses::Bind::Published(spec.publishedInputs[slot]) : AnchorPasses::Bind::Unused());
+				else
+					bindings.push_back(spec.inputs[slot] ? AnchorPasses::Bind::Srv(spec.inputs[slot], MipOfName(spec.key.inputs[slot])) : AnchorPasses::Bind::Unused());
+			}
 		for (std::uint32_t slot = 0; slot < effect.samplers; ++slot)
 			bindings.push_back(SlotRead(spec, slot) ? AnchorPasses::Bind::Handle(sampler(slot)) : AnchorPasses::Bind::Unused());
 		if (ListsSkyTransmittance(effect))

@@ -66,6 +66,8 @@ namespace SceneRenderer::Api
 		std::uint64_t (*require)(const FrameRowSetRequirements& a_requirements) = nullptr;
 		std::uint32_t (*postRows)() = nullptr;
 		std::uint32_t textureRegister = ~0u;
+		// Also readable by the vertex stages (FrameBinding::vertex).
+		bool vertex = false;
 	};
 
 	struct PaletteGeometrySource;

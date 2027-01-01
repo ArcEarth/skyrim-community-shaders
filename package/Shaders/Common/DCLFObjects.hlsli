@@ -39,8 +39,9 @@ struct DCLFShadingRow
 	// Advanced Skin's SkinPerGeometry (b7): the owning actor's wetness, zero for everything else.
 	float4 SkinPerGeometry;
 	uint DCLFShadingWritten;  // the CPU's (which components the pass writes)
-	uint SkinMaterial;        // Advanced Skin's material table row (Skin.hlsli), 0 for the disabled profile
-	uint2 DCLFShadingPadding;
+	uint SkinMaterial;          // Advanced Skin's material table row (Skin.hlsli), 0 for the disabled profile
+	uint TranslucencyMaterial;  // Extended Translucency's material table row (ExtendedTranslucency.hlsli), 0 for the disabled profile
+	uint DCLFShadingPadding;
 	// TreeParams and WindTimers (xy) for a TreeAnim property, from its tree node: drawn with until TreeWindCS has the entry of its tree's
 	// listing (DCLFTreeParamsOf).
 	float4 DCLFShadingTreeParams;

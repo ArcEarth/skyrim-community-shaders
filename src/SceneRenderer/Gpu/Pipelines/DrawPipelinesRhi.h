@@ -35,6 +35,8 @@ namespace SceneRenderer
 		bool foliageFrontCCW = false;  // for the side of a pixel in the foliage lighting
 		// Null for a deferred family key.
 		std::vector<rhi::PipelineHandle> plainColour;
+		// Pulled OIT forward capture pipelines (0 RTs for PPLL, 3 RGBA16F RTs for WBOIT).
+		std::vector<rhi::PipelineHandle> plainOitColour;
 		// For the CPU pipeline's pushed colour draws.
 		std::vector<rhi::PipelineHandle> colour;
 		std::vector<rhi::PipelineHandle> depth;
@@ -64,7 +66,7 @@ namespace SceneRenderer
 		{
 			using enum FieldUse;
 			const auto& [layout_, zGroups_, zPipelines_, zAlphaTested_, zMarkPipelines_, zFoliageIds_, foliagePose_, foliageLight_,
-				foliagePoseLayout_, foliageLightLayout_, foliageFrontCCW_, plainColour_, colour_, depth_, plainDepth_, deferred_,
+				foliagePoseLayout_, foliageLightLayout_, foliageFrontCCW_, plainColour_, plainOitColour_, colour_, depth_, plainDepth_, deferred_,
 				deferredAlternate_, deferredStencil_, zLayout_, zDrawSignature_, colourDrawSignature_, refraction_, refractionLines_, refractionFormat_, refractionLayout_, refractionDrawSignature_, version_, valid_] = *this;
 			return std::make_tuple(FieldOf("indirect.valid", valid_), FieldOf<Versioned>("indirect.layout", layout_),
 				FieldOf<Versioned>("indirect.zGroups", zGroups_), FieldOf<Versioned>("indirect.zPipelines", zPipelines_),
@@ -72,7 +74,8 @@ namespace SceneRenderer
 				FieldOf<Versioned>("indirect.zFoliageIds", zFoliageIds_), FieldOf<Versioned>("indirect.foliagePose", foliagePose_),
 				FieldOf<Versioned>("indirect.foliageLight", foliageLight_), FieldOf<Versioned>("indirect.foliagePoseLayout", foliagePoseLayout_),
 				FieldOf<Versioned>("indirect.foliageLightLayout", foliageLightLayout_), FieldOf("indirect.foliageFrontCCW", foliageFrontCCW_),
-				FieldOf<Versioned>("indirect.plainColour", plainColour_), FieldOf<Versioned>("indirect.colour", colour_), FieldOf<Versioned>("indirect.depth", depth_),
+				FieldOf<Versioned>("indirect.plainColour", plainColour_), FieldOf<Versioned>("indirect.plainOitColour", plainOitColour_),
+				FieldOf<Versioned>("indirect.colour", colour_), FieldOf<Versioned>("indirect.depth", depth_),
 				FieldOf<Versioned>("indirect.plainDepth", plainDepth_), FieldOf<Versioned>("indirect.deferred", deferred_),
 				FieldOf<Versioned>("indirect.deferredAlternate", deferredAlternate_),
 				FieldOf<Versioned>("indirect.deferredStencil", deferredStencil_), FieldOf<Versioned>("indirect.zLayout", zLayout_),

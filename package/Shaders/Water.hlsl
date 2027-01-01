@@ -111,6 +111,8 @@ struct WaterOrgDraw
 	uint2 VertexAddress;
 	uint2 IndexAddress;
 	PhysSkyOrgHandles PhysSky;
+	uint2 OitTextures;
+	uint2 OitPad;
 };
 
 #		if defined(WATER_ORG_SCENE)
@@ -779,6 +781,10 @@ Texture2D<float4> SSRReflectionTex : register(t56);
 Texture2D<float4> RawSSRReflectionTex : register(t75);
 // kREFLECTIONS (WaterDraw.h's kGlobalCubeRegister).
 TextureCube<float4> GlobalCubeMapTex : register(t101);
+#if defined(DCLF_BINDLESS)
+Texture2D<float4> AlphaOnlyTex : register(t43);
+Texture2D<float> AlphaDepthTex : register(t47);
+#endif
 
 // Must match WaterScenePort.cpp's kPSPlaces.
 cbuffer PerMaterial : register(b1)
@@ -1469,10 +1475,15 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 // Effects 11 water: depth over which the surface reaches full opacity at the shore
 static const float ShoreFadeDepth = 12.0;
 
+float GetScreenDepthWater(float depth)
+{
+	return (CameraDataWater.w / (-depth * CameraDataWater.z + CameraDataWater.x));
+}
+
 float GetScreenDepthWater(float2 screenPosition)
 {
 	float depth = DepthTex.Load(float3(screenPosition, 0)).x;
-	return (CameraDataWater.w / (-depth * CameraDataWater.z + CameraDataWater.x));
+	return GetScreenDepthWater(depth);
 }
 
 float3 GetLdotN(float3 normal)
@@ -1516,12 +1527,17 @@ struct DiffuseOutput
 	float3 refractionDiffuseColor;
 	float depth;
 	float refractionMul;
+	float3 alphaRefractionColor;
+	float alphaDepth;
+	float alphaRefractionMul;
+	float alphaCoverage;
 	float3 refractedViewDirection;
 };
 
 DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDirection, inout float4 distanceMul, float refractionsDepthFactor, float fresnel, float3 viewPosition, float depth)
 {
 #			if defined(REFRACTIONS)
+	float4 baseDistanceMul = distanceMul;
 	float4 refractionNormal = mul(transpose(TextureProj), float4((VarAmounts.w * refractionsDepthFactor * normal.xy) + input.MPosition.xy, input.MPosition.z, 1));
 
 	float2 refractionUvRaw = float2(refractionNormal.x, refractionNormal.w - refractionNormal.y) / refractionNormal.ww;
@@ -1575,11 +1591,39 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	{
 		refractionUvRaw = input.HPosition.xy * VPOSOffset.xy + VPOSOffset.zw;
 	}
+	float2 cameraMotionVector = -MotionBlur::GetSSMotionVector2(float4(refractionWorldPosition.xyz, 1.0));
+#				else
+	float2 cameraMotionVector = 0;
 #				endif
 
 	// Clamped again: the in-front-of-water fallback above replaces refractionUvRaw
-	float2 refractionUV = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(clamp(refractionUvRaw, refractionMinUV, refractionMaxUV));
+	float2 clampedRefractionUvRaw = clamp(refractionUvRaw, refractionMinUV, refractionMaxUV);
+	float2 refractionUV = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(clampedRefractionUvRaw);
 	float3 refractionColor = PreExposure::Decode(RefractionTex.Sample(RefractionSampler, refractionUV).xyz);
+	float4 refractionAlphaColor = 0.0;
+	float alphaDepthHistory = 0.0;
+	float3 decodedAlphaColor = 0.0;
+	const bool oitEnabled = (SharedData::orderIndependentTransparencySettings.Flags & 0x2u) != 0u;
+#				if defined(DCLF_BINDLESS) || (defined(CS_ORG_BINDLESS) && !defined(WATER_ORG_SCENE))
+	[branch] if (oitEnabled)
+	{
+		float2 refractionAlphaUV = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(clampedRefractionUvRaw - cameraMotionVector);
+#					if defined(DCLF_BINDLESS)
+		refractionAlphaColor = AlphaOnlyTex.Sample(RefractionSampler, refractionAlphaUV);
+		alphaDepthHistory = AlphaDepthTex.Sample(RefractionSampler, refractionAlphaUV);
+#					else
+		if (WaterDraw.OitTextures.x != 0u) {
+			Texture2D<float4> alphaOnlyTex = ResourceDescriptorHeap[NonUniformResourceIndex(WaterDraw.OitTextures.x)];
+			refractionAlphaColor = alphaOnlyTex.Sample(RefractionSampler, refractionAlphaUV);
+		}
+		if (WaterDraw.OitTextures.y != 0u) {
+			Texture2D<float> alphaDepthTex = ResourceDescriptorHeap[NonUniformResourceIndex(WaterDraw.OitTextures.y)];
+			alphaDepthHistory = alphaDepthTex.Sample(RefractionSampler, refractionAlphaUV);
+		}
+#					endif
+		decodedAlphaColor = PreExposure::Decode(PreExposure::History(refractionAlphaColor.xyz));
+	}
+#				endif
 
 #				if defined(UNDERWATER)
 	float refractionMul = 0;
@@ -1609,6 +1653,38 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	output.refractionDiffuseColor = refractionDiffuseColor;
 	output.depth = depth;
 	output.refractionMul = refractionMul;
+	output.alphaRefractionColor = 0;
+	output.alphaDepth = 0;
+	output.alphaRefractionMul = 0;
+	output.alphaCoverage = 0;
+
+	if (oitEnabled) {
+		if (refractionAlphaColor.w > 0.0 && alphaDepthHistory > 0.0) {
+			float alphaRefractionDepth = GetScreenDepthWater(1.0 - alphaDepthHistory);
+			float alphaRefractionDepthMul = length(float3((((VPOSOffset.zw + refractionUvRaw) * 2 - 1)) * alphaRefractionDepth / ProjData.xy, alphaRefractionDepth));
+			float3 alphaRefractionDepthAdjustedViewDirection = -viewDirection * alphaRefractionDepthMul;
+			float alphaRefractionViewSurfaceAngle = dot(alphaRefractionDepthAdjustedViewDirection, ReflectPlane[0].xyz);
+			float alphaRefractionPlaneMul = 1 - ReflectPlane[0].w / alphaRefractionViewSurfaceAngle;
+			float4 alphaDistanceMul = baseDistanceMul;
+
+			if (alphaRefractionPlaneMul >= 0.0) {
+				alphaDistanceMul = saturate(alphaRefractionPlaneMul * float4(length(alphaRefractionDepthAdjustedViewDirection).xx, abs(alphaRefractionViewSurfaceAngle).xx) / FogParam.z);
+			}
+
+#				if defined(EXTENDED_HORIZON)
+			if (ExtendedHorizon::Enabled() && 1.0 - alphaDepthHistory >= ExtendedHorizon::EmptyDepthThreshold)
+				alphaDistanceMul = 1.0.xxxx;
+#				endif
+
+			output.alphaRefractionColor = decodedAlphaColor;
+			output.alphaDepth = alphaRefractionDepth;
+			output.alphaRefractionMul = 1 - pow(saturate((-alphaDistanceMul.x * FogParam.z + FogParam.z) / FogParam.w), FogNearColor.w);
+			output.alphaCoverage = refractionAlphaColor.w;
+		} else {
+			output.refractionColor = (1.0 - refractionAlphaColor.w) * refractionColor + decodedAlphaColor * refractionAlphaColor.w;
+		}
+	}
+
 	// The refracted position can coincide with the surface (no valid sample, or a contact point); normalize would return NaN
 	float3 refractedDelta = refractionWorldPosition.xyz - input.WPosition.xyz;
 	output.refractedViewDirection = all(isfinite(refractedDelta)) && dot(refractedDelta, refractedDelta) > 1e-6 ? normalize(refractedDelta) : viewDirection;
@@ -1619,6 +1695,10 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	output.refractionDiffuseColor = output.refractionColor;
 	output.depth = 1;
 	output.refractionMul = 1;
+	output.alphaRefractionColor = 0;
+	output.alphaDepth = 0;
+	output.alphaRefractionMul = 0;
+	output.alphaCoverage = 0;
 	output.refractedViewDirection = viewDirection;
 	return output;
 #			endif
@@ -2036,6 +2116,26 @@ PS_OUTPUT WaterPixel(PS_INPUT input)
 	}
 
 	float3 finalColor = lerp(refractionColor, finalColorPreFog, waterOpacity);
+	if (diffuseOutput.alphaCoverage > 0.0) {
+		float3 alphaRefractionColor = diffuseOutput.alphaRefractionColor;
+		if (!SharedData::PostWaterComposite) {
+			float alphaFogFactor = min(FogParam.w, pow(saturate(-diffuseOutput.alphaDepth * FogParam.y - FogParam.x), FogParam.z));
+			float3 alphaFogColor = lerp(ColorManagement::SRGBToWorking(FogNearColor.xyz), ColorManagement::SRGBToWorking(FogFarColor.xyz), alphaFogFactor);
+#						if defined(EXP_HEIGHT_FOG)
+			if (SharedData::exponentialHeightFogSettings.enabled && ExponentialHeightFog::ShouldDisableVanillaFog()) {
+				alphaFogFactor = 0;
+			}
+#						endif
+#						if defined(IBL)
+			if (SharedData::iblSettings.EnableIBL) {
+				alphaFogColor = ImageBasedLighting::GetFogIBLColor(alphaFogColor, input.WPosition.xyz);
+			}
+#						endif
+			alphaRefractionColor = lerp(alphaRefractionColor, alphaFogColor, alphaFogFactor);
+		}
+		float3 alphaFinalColor = lerp(alphaRefractionColor, finalColorPreFog, diffuseOutput.alphaRefractionMul);
+		finalColor = (1.0 - diffuseOutput.alphaCoverage) * finalColor + alphaFinalColor * diffuseOutput.alphaCoverage;
+	}
 #						if defined(WETNESS_EFFECTS) && defined(DEBUG_WETNESS_EFFECTS)
 	// DEBUG MODE: Override water color with debug visualization
 	float3 debugColor = WetnessEffects::GetDebugWetnessColorStandard(waterData.rippleInfo, 2.0, 3.0);

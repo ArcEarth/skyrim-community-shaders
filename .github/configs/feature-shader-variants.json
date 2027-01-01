@@ -250,7 +250,18 @@
             { "entry": "PSMain", "stage": "ps", "defines": [] },
             { "entry": "PSMain", "stage": "ps", "defines": ["DEPTH_COPY_STENCIL"] }
         ],
-        "TerrainBlending/DepthBlend.hlsl": [{ "defines": [] }]
+        "TerrainBlending/DepthBlend.hlsl": [{ "defines": [] }],
+        "OIT/OITPrepareCS.hlsl": [
+            { "defines": [] },
+            { "defines": ["CLEAR_PPLL=1"] }
+        ],
+        "OIT/OITResolve.ps.hlsl": [
+            { "defines": ["OIT_NODE_COUNT=8"] },
+            { "defines": ["OIT_NODE_COUNT=8", "OIT_WRITE_DEPTH=1"] },
+            { "defines": ["OIT_DEBUG=1", "OIT_NODE_COUNT=8"] },
+            { "defines": ["OIT_BLENDED=1"] },
+            { "defines": ["OIT_BLENDED=1", "OIT_WRITE_DEPTH=1"] }
+        ]
     },
     "hlsl2018": [
         "ExtendedMaterials/TerrainVTLodBake.ps.hlsl",

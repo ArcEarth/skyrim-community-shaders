@@ -157,17 +157,19 @@ float4 GetReflectionColor(
 				positionWS.w = 1.0;
 
 				// Compute camera motion vector
-				float2 cameraMotionVector = MotionBlur::GetSSMotionVector(positionWS, positionWS);
+				float2 cameraMotionVector = MotionBlur::GetSSMotionVector2(positionWS);
 
 				// Reproject alpha from previous frame
 				float2 reprojectedRaySample = finalSampleUV + cameraMotionVector;
 				float4 alpha = 0.0;
 
 				// Check that the reprojected data is within the frame
-				if (!FrameBuffer::IsOutsideFrame(reprojectedRaySample.xy))
-					alpha = float4(AlphaTex.SampleLevel(AlphaSampler, ConvertRaySample(reprojectedRaySample.xy), 0).xyz, 1.0);
+				if ((SharedData::orderIndependentTransparencySettings.Flags & 0x2u) != 0u && !FrameBuffer::IsOutsideFrame(reprojectedRaySample.xy)) {
+					alpha = AlphaTex.SampleLevel(AlphaSampler, ConvertRaySample(reprojectedRaySample.xy), 0);
+					alpha.w *= SharedData::orderIndependentTransparencySettings.SSRAlphaScale;
+				}
 
-				float3 reflectionColor = color + SSRParams.z * PreExposure::History(alpha.xyz) * alpha.w;
+				float3 reflectionColor = lerp(color, PreExposure::History(alpha.xyz), saturate(alpha.w));
 				return float4(reflectionColor, fadeFactor);
 			}
 

@@ -4,6 +4,7 @@
 // colour and forward sites. ShadowSite.cpp, ViewSites.cpp and Families.cpp hold the rest.
 
 #include "SceneRenderer/Api/DeferredRanges.h"
+#include "SceneRenderer/Api/OrderIndependentTransparency.h"
 #include "SceneRenderer/Extensions/DrawFamilies.h"
 #include "SceneRenderer/Render/Direct/Cull.h"
 #include "SceneRenderer/Render/Direct/RecordLatch.h"
@@ -280,6 +281,8 @@ namespace SceneRenderer::Direct::detail
 		Target depth{};
 		std::array<std::vector<Target>, Draws::kShadowDepthTargets> slices;  // the shadow site's, by map and slice
 		std::vector<FaceTargets<Target>> faces;                              // the depth site's
+		Api::OitMode oitMode = Api::OitMode::Off;
+		std::array<Target, 3> oitColours{};                                  // WBOIT MRT targets (accumFront, accumAll, revealage)
 	};
 	using SiteTargets = TargetsOf<Attachment>;
 

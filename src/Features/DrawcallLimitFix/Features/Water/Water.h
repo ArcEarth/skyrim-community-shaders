@@ -84,11 +84,13 @@ namespace DCLF::Features::Water
 		RenderGraph::BufferRef vertexRef;                   // the vertex buffer view ref the vertex stage pulls through
 		RenderGraph::BufferRef indexRef;                    // the index buffer's
 		Integrations::PhysicalSky::LatchedHandles physSky;  // the run's, the same for every draw
+		std::uint32_t oitTextures[2];                       // heap indices: alphaOnly, alphaDepth (0 = null)
+		std::uint32_t oitPad[2];
 	};
-	static_assert(sizeof(DrawConstants) == 1232, "WaterOrgDraw's layout");
+	static_assert(sizeof(DrawConstants) == 1248, "WaterOrgDraw's layout");
 
 	using DrawLatch = Family::LitHeaders::DrawLatch<DrawConstants>;
-	static_assert(sizeof(DrawLatch) == 1616);
+	static_assert(sizeof(DrawLatch) == 1632);
 
 	struct Draw
 	{
@@ -123,6 +125,7 @@ namespace DCLF::Features::Water
 		std::vector<Draw> draws;
 		Family::LitHeaders::Indices headerIndices{};
 		Integrations::PhysicalSky::LatchedHandles physSky{};                 // Physical Sky's resources and samplers, latched with every draw
+		std::array<std::uint32_t, 2> oitTextures{};                          // alphaOnly, alphaDepth heap indices
 		Family::Owners owners;                                               // the textures' imports and the buffers' leases
 		// Its owners are in owners.
 		ClaimedWater claimed;

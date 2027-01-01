@@ -146,6 +146,11 @@ namespace RenderGraph::Engine::ImageSpace
 				continue;
 			key.address[slot] = a_desc.samplers[slot].address;
 			key.filter[slot] = a_desc.samplers[slot].filter;
+			if (!a_desc.inputs[slot].published.empty()) {
+				key.inputs[slot] = kDefaultTextureInput | static_cast<std::int32_t>(slot);
+				spec->publishedInputs[slot] = a_desc.inputs[slot].published;
+				continue;
+			}
 			key.inputs[slot] = latched ? kLatchSourceInput : name(a_desc.inputs[slot]);
 			if (latched)
 				continue;

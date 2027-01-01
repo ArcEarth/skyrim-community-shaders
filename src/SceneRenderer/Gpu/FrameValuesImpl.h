@@ -116,6 +116,7 @@ namespace SceneRenderer
 			{ offsetof(BindlessShading, skinPerGeometry), sizeof(BindlessShading::skinPerGeometry) },
 			{ offsetof(BindlessShading, landscapeSeams), sizeof(BindlessShading::landscapeSeams) },
 			{ offsetof(BindlessShading, skinMaterial), sizeof(BindlessShading::skinMaterial) },
+			{ offsetof(BindlessShading, translucencyMaterial), sizeof(BindlessShading::translucencyMaterial) },
 		} };
 
 		static_assert(sizeof(BindlessShading::skinPerGeometry) <= sizeof(ShadingFieldValue::value));

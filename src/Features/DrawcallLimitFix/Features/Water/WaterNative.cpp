@@ -388,6 +388,10 @@ namespace DCLF::Features::Water::Native
 			c.descriptors[2] = permutation.ExtraShaderDescriptor;
 			c.descriptors[3] = permutation.ExtraFeatureDescriptor;
 			c.physSky = a_frame.inputs.physSky;
+			c.oitTextures[0] = a_frame.inputs.oitTextures[0];
+			c.oitTextures[1] = a_frame.inputs.oitTextures[1];
+			c.oitPad[0] = 0u;
+			c.oitPad[1] = 0u;
 
 			if (Family::LatchTriangles(a_object.shape, a_object.triangles, Family::kEveryAttribute, a_draw, c, a_owners, a_why) != Family::GeometryResult::Ok)
 				return Failed;

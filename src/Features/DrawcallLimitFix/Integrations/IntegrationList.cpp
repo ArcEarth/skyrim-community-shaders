@@ -34,6 +34,7 @@ namespace DCLF::Integrations
 			TerrainHelper::Integration(),
 			HairSpecular::Integration(),
 			WetnessEffects::Integration(),
+			OrderIndependentTransparency::Integration(),
 		};
 		return kIntegrations;
 	}

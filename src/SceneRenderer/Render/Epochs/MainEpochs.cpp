@@ -4,6 +4,7 @@
 #include "EnginePorts/Tripwire/Tripwire.h"
 #include "RenderGraph/Fatal.h"
 #include "RenderGraph/Native/WorldPass.h"
+#include "SceneRenderer/Api/OrderIndependentTransparency.h"
 #include "SceneRenderer/EngineAccess/EngineAccess.h"
 #include "SceneRenderer/Extensions/ObjectContributors.h"
 #include "SceneRenderer/Observe/DrawEvents.h"
@@ -79,8 +80,9 @@ namespace SceneRenderer
 			++f.noRecording;
 			return false;
 		}
-		// Nothing to draw, so the submission's boundary is saved too.
-		if (!shape->forwardCapacity && !shape->refractionCapacity) {
+		// Nothing to draw, so the submission's boundary is saved too — unless OIT is active,
+		// in which case we still run oit.prepare/oit.resolve to clear alphaOnly/alphaDepth.
+		if (!shape->forwardCapacity && !shape->refractionCapacity && Draws::AttachedGraphConditions().OitMode() == Api::OitMode::Off) {
 			++f.empty;
 			return false;
 		}

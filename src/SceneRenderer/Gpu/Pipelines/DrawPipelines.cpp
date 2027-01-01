@@ -14,6 +14,7 @@
 #include <OpenRenderGraph/Host/HostOptions.h>
 
 #include "RenderGraph/Fatal.h"
+#include "SceneRenderer/Api/OrderIndependentTransparency.h"
 #include "SceneRenderer/Gpu/Pipelines/DrawPipelinesImpl.h"
 #include "SceneRenderer/Render/Dropped.h"
 
@@ -499,6 +500,12 @@ namespace SceneRenderer
 				input.familySource[f] = source;
 				changed = true;
 			}
+		const auto& oitHooks = Api::GetOitForwardHooks();
+		const std::uint8_t oitMode = Api::OitStageModeOf(oitHooks.activeMode ? oitHooks.activeMode() : Api::OitMode::Off);
+		if (oitMode != input.oitMode) {
+			input.oitMode = oitMode;
+			changed = true;
+		}
 		return ReadDeferredTargets() || changed;
 	}
 

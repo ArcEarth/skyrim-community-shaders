@@ -6,6 +6,7 @@
 #include "Features/DrawcallLimitFix/Features/Water/Draw/WaterDraw.h"
 #include "Features/DrawcallLimitFix/Features/Water/Water.h"
 #include "Features/DrawcallLimitFix/Features/Water/WaterNative.h"
+#include "Features/OrderIndependentTransparency/OrderIndependentTransparencyPasses.h"
 #include "RenderGraph/Native/WorldPass.h"
 #include "SceneRenderer/EngineAccess/Family/DrawHelpers.h"
 #include "Utils/Zones.h"
@@ -55,6 +56,13 @@ namespace DCLF::Features::Water
 				Refusals().Report(std::format("a {} batch", NameOf(a_view)), why);
 				return false;
 			}
+			const auto resolveOit = [&](std::string_view a_id, std::uint32_t& a_out) {
+				std::string oitWhy;
+				if (!read(a_id, a_out, oitWhy))
+					a_out = GpuTextures::Get().NullIndex(org::runtime::NullViewKind::Texture2D);
+			};
+			resolveOit(OrderIndependentTransparencyPasses::kAlphaOnlyId, a_run.oitTextures[0]);
+			resolveOit(OrderIndependentTransparencyPasses::kAlphaDepthId, a_run.oitTextures[1]);
 			return true;
 		}
 
@@ -72,6 +80,7 @@ namespace DCLF::Features::Water
 			run->draws = std::move(a_draws);
 			run->headerIndices = a_shape.headerIndices;
 			run->physSky = a_shape.physSky;
+			run->oitTextures = a_shape.oitTextures;
 			run->owners = std::move(a_shape.owners);
 			run->claimed = std::move(a_claimed);
 			WaterDraws::Clients().Submit(std::move(run));
@@ -111,6 +120,7 @@ namespace DCLF::Features::Water
 			if (Native::SceneHasPasses(inputs) && ReadInputs(view, run, inputs.depthFormat)) {
 				inputs.directionalShadow = &Deferred::Sun().light;
 				inputs.physSky = run.physSky;
+				inputs.oitTextures = run.oitTextures;
 				std::string why;
 				if (const auto built = Native::BuildScene(inputs, draws, owners, why); built != Family::PassResult::Drawn) {
 					Refusals().Report(built, std::format("a {} batch's water", NameOf(view)), why);

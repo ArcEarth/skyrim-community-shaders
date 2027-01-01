@@ -260,6 +260,7 @@ namespace RenderGraph::Engine::ImageSpace
 		FrameAnchors::Texture output1;
 		FrameAnchors::Texture output2;
 		std::array<FrameAnchors::Texture, kMaxSlots> inputs;
+		std::array<std::string_view, kMaxSlots> publishedInputs{};
 		rhi::Format format = rhi::Format::Unknown;
 		rhi::Format format1 = rhi::Format::Unknown;
 		rhi::Format format2 = rhi::Format::Unknown;
