@@ -187,10 +187,8 @@ namespace SceneRenderer
 		const bool member = family != Api::ProgramFamily::Count;
 		const auto keyName = member ? std::string_view(Extensions::ProgramFamilyOf(family).keyName) : std::string_view("lighting");
 		PipelineSpec spec;
-		const bool isOitEligible = a_input.oitMode != 0 && RasterForward(a_key.rasterFlags) && !RasterRefraction(a_key.rasterFlags) &&
-		                           !RasterBlockOutHost(a_key.rasterFlags) &&
-		                           (!member || family == Api::ProgramFamily::Effect || family == Api::ProgramFamily::ParticleShader);
-		const std::uint8_t oitMode = isOitEligible ? a_input.oitMode : 0u;
+		const std::uint8_t oitMode = a_input.oitMode != 0 && IsOitEligibleKey(a_key) ? a_input.oitMode : 0u;
+		spec.oitMode = oitMode;
 		spec.id = fmt::format("dclf.{}.{:08X}.{:08X}.{:08X}.{:X}.{:016X}{}", keyName, a_key.vertexDescriptor, a_key.pixelDescriptor, a_key.passDescriptor, a_key.rasterFlags,
 			a_key.vertexLayout, oitMode ? fmt::format(".oit{}", oitMode) : std::string{});
 		spec.what = fmt::format("{}: {}", member ? std::string_view(Extensions::ProgramFamilyOf(family).name) : std::string_view("Lighting"), DescribeKey(a_key));
@@ -239,10 +237,26 @@ namespace SceneRenderer
 		return family != Api::ProgramFamily::Count ? &lane.programFamilyCounters[static_cast<std::size_t>(family)] : nullptr;
 	}
 
+	bool DrawPipelines::Impl::NeedsMainRequest(const PipelineKey& a_key) const
+	{
+		if (!lane.used.contains(a_key))
+			return false;
+		const auto it = lane.entries.find(a_key);
+		if (it == lane.entries.end())
+			return true;
+		if (it->second.failed)
+			return false;
+		if (!lane.input || !IsOitEligibleKey(a_key))
+			return false;
+		if (lane.input->oitMode != 0)
+			return it->second.requestedOitMode != lane.input->oitMode;
+		return !it->second.Built() && it->second.requestedOitMode != 0;
+	}
+
 	void DrawPipelines::Impl::TryRequest(const PipelineKey& a_key)
 	{
 		auto& l = lane;
-		if (!l.Wants(a_key))
+		if (!NeedsMainRequest(a_key))
 			return;
 		if (!l.input || !MainInputsIn(*l.input, a_key)) {
 			l.blocked.push_back(a_key);
@@ -254,11 +268,41 @@ namespace SceneRenderer
 	void DrawPipelines::Impl::AdmitLane()
 	{
 		auto& l = lane;
-		AdmitFinished(l, completions->main, [&](const PipelineKey& a_key, Entry& a_entry, LivePipeline a_pipeline) {
-			a_entry.setIndex = l.set.Add(std::move(a_pipeline));
-			IndexMainBuilt(a_entry.setIndex);
-			++l.versions.serial;
-			if (const auto since = l.usedSince.find(a_key); since != l.usedSince.end()) {
+		completions->main.Drain([&](auto&& a_build) {
+			const auto found = l.entries.find(a_build.key);
+			// Released while building, or failed.
+			if (found == l.entries.end() || found->second.failed)
+				return;
+			// Ignore stale completions superseded by a newer OIT mode toggle.
+			if (a_build.oitMode != found->second.requestedOitMode)
+				return;
+			const bool replacing = found->second.Built();
+			if (replacing && found->second.builtOitMode == a_build.oitMode)
+				return;
+			if (!a_build.build.payload) {
+				if (replacing) {
+					logger::warn("[DCLF] pipeline {} failed to rebuild for OIT stage mode {}; keeping previous pipeline", a_build.what, a_build.oitMode);
+					found->second.requestedOitMode = found->second.builtOitMode;
+					return;
+				}
+				return FailKey(l, a_build.key, a_build.what, a_build.build.error);
+			}
+			LivePipeline pipeline{ a_build.build.payload, RegisterLive(a_build.live, a_build.build.payload) };
+			if (replacing) {
+				l.set.pipelines[found->second.setIndex] = std::move(pipeline);
+				found->second.builtOitMode = a_build.oitMode;
+				ReindexMainSet();
+			} else {
+				found->second.setIndex = l.set.Add(std::move(pipeline));
+				found->second.builtOitMode = a_build.oitMode;
+				IndexMainBuilt(found->second.setIndex);
+				++l.versions.serial;
+			}
+			l.dirty = true;
+			l.counters.NoteReady();
+			if (auto* counters = KindCounters(a_build.key))
+				counters->NoteReady();
+			if (const auto since = l.usedSince.find(a_build.key); since != l.usedSince.end()) {
 				const auto micros = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - since->second).count());
 				l.usedSince.erase(since);
 				l.waits.fetch_add(1, std::memory_order_relaxed);
@@ -507,6 +551,7 @@ namespace SceneRenderer
 			PipelineDesc oitDesc = desc;
 			ConfigureOitDesc(oitDesc, a_oitMode);
 			BuildPulledColour(a_device, a_zLayout, a_program[StageRole::Vertex], a_program[StageRole::OitPixel], oitDesc, fmt::format("{} pulled oit", keyName), built->pulledOitColour);
+			built->oitMode = a_oitMode;
 		}
 		// The decal depth pass draws the opaque group, which writes depth.
 		if (decalGroup == 1) {
@@ -687,6 +732,7 @@ namespace SceneRenderer
 			ConfigureOitDesc(oitDesc, a_oitMode);
 			BuildPulledColour(a_device, a_zLayout, a_program[StageRole::Vertex], a_program[StageRole::OitPixel], oitDesc,
 				fmt::format("Lighting {} {} pulled oit", kind, keyName), built->pulledOitColour);
+			built->oitMode = a_oitMode;
 		}
 
 		PipelineDesc depth(a_layout, a_program[StageRole::PushedVertex], a_program[StageRole::PushedDepthPixel], a_targets.depth);
@@ -862,12 +908,14 @@ namespace SceneRenderer
 				anyDeferred = anyDeferred || pipeline;
 		for (auto* handles : { &state.plainColour, &state.plainOitColour, &state.plainDepth, &state.colour, &state.depth })
 			handles->reserve(count);
+		state.plainOitMode.reserve(count);
 		for (std::uint32_t i = 0; i < count; ++i) {
 			const auto& built = builtAt(i);
 			state.colour.push_back(handleOf(built.pipelines[kColorVariant]));
 			state.depth.push_back(handleOf(built.pipelines[kDepthVariant]));
 			state.plainColour.push_back(handleOf(built.pulledColour));
 			state.plainOitColour.push_back(handleOf(built.pulledOitColour));
+			state.plainOitMode.push_back(built.pulledOitColour ? built.oitMode : 0u);
 			state.foliagePose.push_back(handleOf(built.foliagePose));
 			state.foliageLight.push_back(handleOf(built.foliageLight));
 			if (built.foliageLight)

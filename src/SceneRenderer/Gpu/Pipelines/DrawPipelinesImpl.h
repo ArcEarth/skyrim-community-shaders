@@ -395,7 +395,17 @@ namespace SceneRenderer
 			std::vector<ProgramId> programs;  // all of shader
 			BuildPayload build;
 			std::string error;  // why it cannot be built, else empty
+			std::uint8_t oitMode = 0;
 		};
+		/** @brief Whether a main PipelineKey participates in OIT forward capture. */
+		static bool IsOitEligibleKey(const PipelineKey& a_key)
+		{
+			const auto family = KeyFamily(a_key.rasterFlags);
+			const bool member = family != Api::ProgramFamily::Count;
+			return RasterForward(a_key.rasterFlags) && !RasterRefraction(a_key.rasterFlags) &&
+			       !RasterBlockOutHost(a_key.rasterFlags) &&
+			       (!member || family == Api::ProgramFamily::Effect || family == Api::ProgramFamily::ParticleShader);
+		}
 		/** @brief Whether the inputs MainSpec reads are in. */
 		bool MainInputsIn(const FrameInput& a_input, const PipelineKey& a_key) const;
 		PipelineSpec MainSpec(const FrameInput& a_input, const PipelineKey& a_key) const;
@@ -415,6 +425,7 @@ namespace SceneRenderer
 			std::string what;
 			org::services::LiveBuild build;
 			std::shared_ptr<const Live> live;
+			std::uint8_t oitMode = 0;
 		};
 		struct WarmUpDone
 		{
@@ -479,6 +490,7 @@ namespace SceneRenderer
 			std::shared_ptr<const ZPipelines> z;  // null for a program family's key
 			rhi::PipelinePtr pulledColour;
 			rhi::PipelinePtr pulledOitColour;
+			std::uint8_t oitMode = 0;
 			rhi::PipelinePtr pulledDecalDepth;
 			// The foliage visibility path's: the depth pipeline that also writes IDs, and the compute pipelines. All three or none.
 			rhi::PipelinePtr foliageIds, foliagePose, foliageLight;
@@ -695,8 +707,13 @@ namespace SceneRenderer
 			}
 		};
 
+		struct MainEntry : Entry
+		{
+			std::uint8_t builtOitMode = 0;
+			std::uint8_t requestedOitMode = 0;
+		};
 		/** @brief The lane's state. Only its passes touch it, one at a time, except the counters. */
-		struct Lane : PipelineFamily<PipelineKey, PipelineKeyHash, Entry>
+		struct Lane : PipelineFamily<PipelineKey, PipelineKeyHash, MainEntry>
 		{
 			std::shared_ptr<const FrameInput> input;
 			std::array<RE::BSShader*, kDrawFamilyLanes> drawFamilySource{};
@@ -860,21 +877,24 @@ namespace SceneRenderer
 				a_family.programWaiters[*missing].push_back(a_key);
 				return;
 			}
-			if (a_family.Full()) {
+			const bool existing = a_family.entries.contains(a_key);
+			if (!existing && a_family.Full()) {
 				a_family.blocked.push_back(a_key);
 				return;
 			}
-			a_family.entries.try_emplace(a_key);
+			auto& entry = a_family.entries.try_emplace(a_key).first->second;
+			if constexpr (std::is_same_v<std::remove_cvref_t<decltype(entry)>, MainEntry>)
+				entry.requestedOitMode = a_spec.oitMode;
 			lane.dirty = true;  // the catalog says that its programs are in
 			if (!a_spec.line.tag.empty() && lane.known.insert(a_spec.line).second)
 				logger::warn("[DCLF] on-demand pipeline build: {}", a_spec.what);
 			auto live = MakeLive(std::move(a_spec.id), *a_spec.shader, std::move(a_spec.programs), programs, a_spec.build);
 			buildsInFlight.fetch_add(1, std::memory_order_relaxed);
-			auto done = [&a_done, key = a_key, what = std::move(a_spec.what), line = std::move(a_spec.line), live = std::move(live)](org::services::LiveBuild a_built) {
+			auto done = [&a_done, key = a_key, what = std::move(a_spec.what), line = std::move(a_spec.line), live = std::move(live), oitMode = a_spec.oitMode](org::services::LiveBuild a_built) {
 				buildsFinished.fetch_add(1, std::memory_order_relaxed);
 				buildsInFlight.fetch_sub(1, std::memory_order_relaxed);
 				NoteBuild(a_built, line);
-				a_done.Push({ key, what, std::move(a_built), live });
+				a_done.Push({ key, what, std::move(a_built), live, oitMode });
 				WakePipelineLane();
 			};
 			org::services::BuildPipeline(
@@ -920,6 +940,8 @@ namespace SceneRenderer
 		Counters* KindCounters(const ShadowPipelineKey&) { return nullptr; }
 		Counters* KindCounters(const OwnKey& a_key);
 		/** @brief Each asks for a key the scene uses, unless it has an entry. */
+		bool NeedsMainRequest(const PipelineKey& a_key) const;
+		void RebuildForOitMode(std::uint8_t a_oitMode);
 		void TryRequest(const PipelineKey& a_key);
 		void TryRequest(const ShadowPipelineKey& a_key);
 		void TryRequest(const OwnKey& a_key);

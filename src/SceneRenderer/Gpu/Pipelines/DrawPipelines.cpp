@@ -309,9 +309,12 @@ namespace SceneRenderer
 		const auto request = [&](const auto& a_key) { TryRequest(a_key); };
 		bool inputsChanged = TakeFinishedWarmUps();
 		if (auto input = inputSlot.Take()) {
+			const std::uint8_t prevOitMode = l.input ? l.input->oitMode : 0u;
 			l.input = std::shared_ptr<const FrameInput>(std::move(input));
 			inputsChanged = true;
 			l.dirty = true;  // the catalog names the shadow format and the forward targets
+			if (l.input->oitMode != prevOitMode)
+				RebuildForOitMode(l.input->oitMode);
 		}
 		inputsChanged = TakeDrawFamilySources() || inputsChanged;
 		// A shader reload began: keys parked on a program and failed keys are requested again.
@@ -356,6 +359,61 @@ namespace SceneRenderer
 		}
 		l.versions.FreeUnheld();
 		l.shadow.versions.FreeUnheld();
+	}
+
+	void DrawPipelines::Impl::RebuildForOitMode(std::uint8_t a_oitMode)
+	{
+		auto& l = lane;
+		std::size_t queued = 0;
+		for (auto it = l.programWaiters.begin(); it != l.programWaiters.end();) {
+			auto& keys = it->second;
+			std::erase_if(keys, [&](const PipelineKey& a_key) {
+				if (!IsOitEligibleKey(a_key))
+					return false;
+				l.blocked.push_back(a_key);
+				++queued;
+				return true;
+			});
+			if (keys.empty())
+				it = l.programWaiters.erase(it);
+			else
+				++it;
+		}
+		for (const auto& key : l.used) {
+			if (!IsOitEligibleKey(key))
+				continue;
+			const auto it = l.entries.find(key);
+			if (it == l.entries.end()) {
+				l.blocked.push_back(key);
+				++queued;
+				continue;
+			}
+			if (it->second.failed) {
+				l.entries.erase(it);
+				if (l.failedEntries > 0)
+					--l.failedEntries;
+				l.blocked.push_back(key);
+				++queued;
+				continue;
+			}
+			if (a_oitMode == 0) {
+				if (it->second.Built()) {
+					it->second.requestedOitMode = it->second.builtOitMode;
+				} else if (it->second.requestedOitMode != 0) {
+					l.blocked.push_back(key);
+					++queued;
+				}
+			} else {
+				if (it->second.Built() && it->second.builtOitMode == a_oitMode) {
+					it->second.requestedOitMode = a_oitMode;
+				} else if (it->second.requestedOitMode != a_oitMode) {
+					l.blocked.push_back(key);
+					++queued;
+				}
+			}
+		}
+		if (queued)
+			logger::info("[DCLF] pipeline lane: OIT stage mode changed -> {}; {} OIT-eligible forward key(s) queued for rebuild", a_oitMode, queued);
 	}
 
 	void DrawPipelines::Impl::RetryAfterSourcesMoved()
