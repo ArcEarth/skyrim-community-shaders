@@ -861,7 +861,8 @@ void ClothSimulation::CaptureForDclf(
 	std::span<RE::BSGeometry* const> a_objectGeometry,
 	std::span<const uint32_t> a_changedObjects,
 	std::span<const uint32_t> a_freedObjects,
-	std::vector<SliceUpdate>& a_outSliceUpdates)
+	std::vector<SliceUpdate>& a_outSliceUpdates,
+	uint32_t a_sceneStep)
 {
 	a_outSliceUpdates.clear();
 	lastSimulatedCount = 0;
@@ -1062,6 +1063,7 @@ void ClothSimulation::CaptureForDclf(
 
 	auto packet = std::make_shared<ClothSim::FramePacket>();
 	packet->frameSerial = packetSerial++;
+	packet->sceneStep = a_sceneStep;
 	packet->instanceSetGen = instanceSetGen;
 
 	std::unordered_map<const RE::NiNode*, ClothSim::ColliderRigState> frameActorColliders;
@@ -1241,8 +1243,11 @@ void ClothSimulation::CaptureForDclf(
 			const float dx = curRootRows[0].w - inst.curRootToWorld[0].w;
 			const float dy = curRootRows[1].w - inst.curRootToWorld[1].w;
 			const float dz = curRootRows[2].w - inst.curRootToWorld[2].w;
-			if (dx * dx + dy * dy + dz * dz > kTeleportResetDistSq)
+			const float distSq = dx * dx + dy * dy + dz * dz;
+			if (distSq > kTeleportResetDistSq) {
 				resetSim = true;
+				logger::info("[ClothSimulation] Teleport reset on '{}' (dist={:.1f}u, sceneStep={})", geom->name.c_str(), std::sqrt(distSq), a_sceneStep);
+			}
 		}
 		item.resetSim = resetSim;
 

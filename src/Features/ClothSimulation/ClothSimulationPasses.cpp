@@ -32,9 +32,10 @@ namespace
 	constexpr std::uint32_t kSimFrameStride = (static_cast<std::uint32_t>(sizeof(ClothSim::SimFrameCB)) + 255u) & ~255u;
 	constexpr std::uint32_t kLatchBytes = ClothSimulationPasses::kMaxSimulatedCloths * kSimFrameStride;
 	constexpr std::uint32_t kDebugReadbackRegions = 4u;
-	constexpr std::uint32_t kDebugMaxParticles = 1024u;
+	constexpr std::uint32_t kDebugMaxParticles = 16384u;
 	constexpr std::uint32_t kDebugReadbackBytes = kDebugMaxParticles * static_cast<std::uint32_t>(sizeof(ClothSim::SimParticleStateGPU));
-	constexpr std::size_t kBoneRingSize = 4u;
+	constexpr std::size_t kBoneRingSize = 8u;
+	constexpr std::size_t kPendingPacketQueueCap = 8u;
 
 	struct RunPayload
 	{
@@ -234,7 +235,10 @@ struct ClothSimulationPasses::Impl
 	mutable std::uint32_t scratchParticleCapacity = 0;
 
 	mutable std::mutex packetMutex;
-	std::shared_ptr<const ClothSim::FramePacket> pendingPacket;
+	std::vector<std::shared_ptr<const ClothSim::FramePacket>> pendingPackets;
+	std::uint64_t lastCommittedSerial = 0;
+	std::uint32_t loggedMismatches = 0;
+	std::uint32_t loggedSkips = 0;
 
 	mutable std::mutex arenaMutex;
 	std::vector<FreeRange> freeList{ { 0u, ClothSimulationPasses::kArenaMaxVertices } };
@@ -262,10 +266,51 @@ struct ClothSimulationPasses::Impl
 		return selfColScratchBuffer;
 	}
 
-	std::shared_ptr<const ClothSim::FramePacket> TakePacket() const
+	std::shared_ptr<const ClothSim::FramePacket> TakePacketForStep(std::uint32_t a_sceneStep, bool& a_outFallback, bool& a_outHadQueue)
 	{
 		std::scoped_lock lock(packetMutex);
-		return pendingPacket;
+		a_outFallback = false;
+		a_outHadQueue = !pendingPackets.empty();
+		if (pendingPackets.empty())
+			return nullptr;
+
+		std::shared_ptr<const ClothSim::FramePacket> chosen;
+		if (a_sceneStep != 0u) {
+			for (auto it = pendingPackets.begin(); it != pendingPackets.end(); ++it) {
+				if (*it && (*it)->sceneStep == a_sceneStep) {
+					chosen = *it;
+					break;
+				}
+			}
+			if (chosen) {
+				// Discard this step and anything older so stale packets never replay.
+				pendingPackets.erase(
+					std::remove_if(pendingPackets.begin(), pendingPackets.end(), [&](const auto& p) {
+						return !p || p->frameSerial <= chosen->frameSerial || p->sceneStep <= a_sceneStep;
+					}),
+					pendingPackets.end());
+			} else {
+				// Fallback to the newest unconsumed packet when exact sceneStep was skipped or evicted.
+				for (auto it = pendingPackets.rbegin(); it != pendingPackets.rend(); ++it) {
+					if (*it && (*it)->frameSerial > lastCommittedSerial) {
+						chosen = *it;
+						a_outFallback = true;
+						break;
+					}
+				}
+				if (chosen)
+					pendingPackets.clear();
+			}
+		} else {
+			chosen = pendingPackets.back();
+			pendingPackets.clear();
+		}
+
+		if (!chosen || chosen->frameSerial <= lastCommittedSerial)
+			return nullptr;
+
+		lastCommittedSerial = chosen->frameSerial;
+		return chosen;
 	}
 };
 
@@ -767,10 +812,24 @@ void ClothSimulationPasses::SubmitFramePacket(std::shared_ptr<const ClothSim::Fr
 	if (!impl)
 		return;
 	std::scoped_lock lock(impl->packetMutex);
-	impl->pendingPacket = std::move(a_packet);
+	if (!a_packet) {
+		impl->pendingPackets.clear();
+		return;
+	}
+	if (a_packet->sceneStep != 0u) {
+		for (auto& existing : impl->pendingPackets) {
+			if (existing && existing->sceneStep == a_packet->sceneStep) {
+				existing = std::move(a_packet);
+				return;
+			}
+		}
+	}
+	impl->pendingPackets.push_back(std::move(a_packet));
+	while (impl->pendingPackets.size() > kPendingPacketQueueCap)
+		impl->pendingPackets.erase(impl->pendingPackets.begin());
 }
 
-void ClothSimulationPasses::CommitShadow(const org::RunRef& a_run)
+void ClothSimulationPasses::CommitShadow(const org::RunRef& a_run, std::uint32_t a_sceneStep)
 {
 	if (!impl)
 		return;
@@ -800,9 +859,23 @@ void ClothSimulationPasses::CommitShadow(const org::RunRef& a_run)
 		}
 	}
 
-	const auto pkt = impl->TakePacket();
-	if (!pkt || pkt->items.empty())
+	bool fallback = false;
+	bool hadQueue = false;
+	const auto pkt = impl->TakePacketForStep(a_sceneStep, fallback, hadQueue);
+	if (!pkt || pkt->items.empty()) {
+		// Prevent re-executing a stale RunPayload left on this run lease from an earlier frame.
+		impl->runs.DropRun(a_run);
+		if (hadQueue && impl->loggedSkips < 5u) {
+			++impl->loggedSkips;
+			logger::info("[ClothSimulation] Skipped duplicate/stale shadow commit for sceneStep={}", a_sceneStep);
+		}
 		return;
+	}
+	if (fallback && impl->loggedMismatches < 10u) {
+		++impl->loggedMismatches;
+		logger::info("[ClothSimulation] Shadow commit sceneStep={} fell back to packet sceneStep={} (serial={})",
+			a_sceneStep, pkt->sceneStep, pkt->frameSerial);
+	}
 
 	std::shared_ptr<org::Buffer> curBones;
 	if (!pkt->bones.empty()) {

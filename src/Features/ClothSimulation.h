@@ -250,7 +250,8 @@ public:
 		std::span<RE::BSGeometry* const> a_objectGeometry,
 		std::span<const uint32_t> a_changedObjects,
 		std::span<const uint32_t> a_freedObjects,
-		std::vector<SliceUpdate>& a_outSliceUpdates);
+		std::vector<SliceUpdate>& a_outSliceUpdates,
+		uint32_t a_sceneStep = 0);
 
 	/** @brief Reloads Data/ClothSimulation JSON configs + masks and recooks active instances. */
 	void ReloadConfigsAndRecook();

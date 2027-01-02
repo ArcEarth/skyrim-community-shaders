@@ -82,6 +82,7 @@ namespace ClothSim
 	struct FramePacket
 	{
 		uint64_t frameSerial = 0;
+		uint32_t sceneStep = 0;
 		uint64_t instanceSetGen = 0;
 		uint32_t requiredScratchParticles = 0;
 		std::vector<float4> bones;
@@ -122,7 +123,7 @@ public:
 	void SubmitFramePacket(std::shared_ptr<const ClothSim::FramePacket> a_packet);
 
 	/** @brief Render thread: writes bones + per-instance SimFrameCB latch + reads completed debug readback for the shadow commit run. */
-	void CommitShadow(const org::RunRef& a_run);
+	void CommitShadow(const org::RunRef& a_run, std::uint32_t a_sceneStep = 0);
 
 	/** @brief Creates the ORG compute pass scheduled in DCLF's `shadow` epoch. */
 	std::shared_ptr<org::RenderPass> MakeSimulatePass() const;

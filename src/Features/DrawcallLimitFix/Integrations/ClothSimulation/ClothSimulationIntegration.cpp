@@ -19,6 +19,7 @@
 #include "SceneRenderer/Extensions/ShadingFields.h"
 #include "SceneRenderer/Gpu/FrameValues.h"
 #include "SceneRenderer/Runtime/KeptState.h"
+#include "SceneRenderer/Scene/FrameView/FrameView.h"
 #include "Snapshot/Holders.h"
 
 #include <OpenRenderGraph/Host/HostAccess.h>
@@ -87,7 +88,8 @@ namespace DCLF::Integrations::ClothSimulation
 				return;
 
 			std::vector<FeatureT::SliceUpdate> updates;
-			feature.CaptureForDclf(a_capture.objectGeometry, a_capture.changedObjects, a_capture.freedObjects, updates);
+			const std::uint32_t sceneStep = SceneRenderer::Scene::FrameView::Get().SceneStep();
+			feature.CaptureForDclf(a_capture.objectGeometry, a_capture.changedObjects, a_capture.freedObjects, updates, sceneStep);
 
 			auto& state = RowState();
 			std::scoped_lock lock(state.mutex);
@@ -188,7 +190,7 @@ namespace DCLF::Integrations::ClothSimulation
 			if (a_commit.kind != Api::CommitKind::Shadow)
 				return;
 			if (auto* host = RenderGraphRuntime::Get().Host()) {
-				ClothSimulationPasses::Get().CommitShadow(org::host::CurrentRun(*host));
+				ClothSimulationPasses::Get().CommitShadow(org::host::CurrentRun(*host), a_commit.frame);
 			}
 		}
 
