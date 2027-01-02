@@ -20,6 +20,8 @@ static const uint SC_TILE = 64u;
 groupshared float3 gsTriA[SC_TILE];
 groupshared float3 gsTriB[SC_TILE];
 groupshared float3 gsTriC[SC_TILE];
+groupshared float3 gsTriMin[SC_TILE];
+groupshared float3 gsTriMax[SC_TILE];
 groupshared uint4 gsTriIdx[SC_TILE];  // xyz = V0, V1, V2, w = participates (0/1)
 
 [numthreads(SC_TILE, 1, 1)]
@@ -69,9 +71,14 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupThreadID : SV
 			if (valid) {
 				float maxW = max(SelfColData[tr.V0].x, max(SelfColData[tr.V1].x, SelfColData[tr.V2].x));
 				if (maxW > 0.01) {
-					gsTriA[gtid] = ParticlesIn[tr.V0].Pos.xyz;
-					gsTriB[gtid] = ParticlesIn[tr.V1].Pos.xyz;
-					gsTriC[gtid] = ParticlesIn[tr.V2].Pos.xyz;
+					float3 ta = ParticlesIn[tr.V0].Pos.xyz;
+					float3 tb = ParticlesIn[tr.V1].Pos.xyz;
+					float3 tc = ParticlesIn[tr.V2].Pos.xyz;
+					gsTriA[gtid] = ta;
+					gsTriB[gtid] = tb;
+					gsTriC[gtid] = tc;
+					gsTriMin[gtid] = min(ta, min(tb, tc)) - aabbMargin;
+					gsTriMax[gtid] = max(ta, max(tb, tc)) + aabbMargin;
 					gsTriIdx[gtid] = uint4(tr.V0, tr.V1, tr.V2, 1u);
 				} else {
 					gsTriIdx[gtid] = uint4(0u, 0u, 0u, 0u);
@@ -92,13 +99,12 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID, uint3 groupThreadID : SV
 				if (ti.w == 0u || idx == ti.x || idx == ti.y || idx == ti.z)
 					continue;
 
+				if (any(p.xyz < gsTriMin[k]) || any(p.xyz > gsTriMax[k]))
+					continue;
+
 				float3 a = gsTriA[k];
 				float3 b = gsTriB[k];
 				float3 c = gsTriC[k];
-				float3 bMin = min(a, min(b, c)) - aabbMargin;
-				float3 bMax = max(a, max(b, c)) + aabbMargin;
-				if (any(p.xyz < bMin) || any(p.xyz > bMax))
-					continue;
 
 				float3 bary;
 				float3 closest = ClothClosestPointOnTriangle(p.xyz, a, b, c, bary);

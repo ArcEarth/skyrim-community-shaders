@@ -7,8 +7,7 @@
 #include "Utils/DebugSection.h"
 #include "Utils/UI.h"
 
-#include "RE/N/NiCamera.h"
-#include "RE/P/PlayerCamera.h"
+#include "Snapshot/FrameCamera.h"
 
 #include <algorithm>
 #include <cmath>
@@ -23,32 +22,20 @@ namespace
 	constexpr int kRingSegments = 16;
 	constexpr int kArcSegments = 8;
 
-	RE::NiCamera* GetPlayerNiCamera()
+	bool ProjectWorldPoint(const Snapshot::CameraView& a_cam, const ImVec2& a_display, const RE::NiPoint3& a_world, ImVec2& a_outScreen)
 	{
-		auto* playerCamera = RE::PlayerCamera::GetSingleton();  // engine-read: debug overlay camera projection
-		if (!playerCamera || !playerCamera->cameraRoot)
-			return nullptr;
-		for (auto& child : playerCamera->cameraRoot->GetChildren()) {
-			if (auto* camera = netimmerse_cast<RE::NiCamera*>(child.get()))
-				return camera;
-		}
-		return nullptr;
-	}
-
-	bool ProjectWorldPoint(RE::NiCamera* a_cam, const ImVec2& a_display, const RE::NiPoint3& a_world, ImVec2& a_outScreen)
-	{
-		float sx = 0.0f, sy = 0.0f, sz = 0.0f;
-		if (!a_cam->WorldPtToScreenPt3(a_world, sx, sy, sz, 1e-5f) || sz <= 0.0f)
+		RE::NiPoint3 screen{};
+		if (!Snapshot::FrameCamera::WorldToScreen(a_cam, a_world, screen, 1e-5f) || screen.z <= 0.0f)
 			return false;
-		if (sx < -0.5f || sx > 1.5f || sy < -0.5f || sy > 1.5f)
+		if (screen.x < -0.5f || screen.x > 1.5f || screen.y < -0.5f || screen.y > 1.5f)
 			return false;
-		a_outScreen = ImVec2(sx * a_display.x, (1.0f - sy) * a_display.y);
+		a_outScreen = ImVec2(screen.x * a_display.x, (1.0f - screen.y) * a_display.y);
 		return true;
 	}
 
 	void DrawSegment3D(
 		ImDrawList* a_dl,
-		RE::NiCamera* a_cam,
+		const Snapshot::CameraView& a_cam,
 		const ImVec2& a_display,
 		const RE::NiPoint3& a_p0,
 		const RE::NiPoint3& a_p1,
@@ -129,7 +116,7 @@ namespace
 
 	void DrawRing3D(
 		ImDrawList* a_dl,
-		RE::NiCamera* a_cam,
+		const Snapshot::CameraView& a_cam,
 		const ImVec2& a_display,
 		const RE::NiPoint3& a_center,
 		const RE::NiPoint3& a_u,
@@ -152,7 +139,7 @@ namespace
 
 	void DrawHemisphereArc3D(
 		ImDrawList* a_dl,
-		RE::NiCamera* a_cam,
+		const Snapshot::CameraView& a_cam,
 		const ImVec2& a_display,
 		const RE::NiPoint3& a_center,
 		const RE::NiPoint3& a_radialDir,
@@ -173,7 +160,7 @@ namespace
 
 	void DrawTaperedCapsule3D(
 		ImDrawList* a_dl,
-		RE::NiCamera* a_cam,
+		const Snapshot::CameraView& a_cam,
 		const ImVec2& a_display,
 		const RE::NiPoint3& a_p0,
 		float a_r0,
@@ -419,8 +406,8 @@ void ClothSimulation::DrawOverlay()
 	if (!snap || snap->instances.empty())
 		return;
 
-	auto* niCamera = GetPlayerNiCamera();
-	if (!niCamera)
+	const Snapshot::CameraView niCamera = Snapshot::FrameCamera::View();
+	if (!niCamera.valid)
 		return;
 
 	const ImVec2 display = ImGui::GetIO().DisplaySize;

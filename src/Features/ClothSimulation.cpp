@@ -20,6 +20,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstring>
+#include <unordered_set>
 #include <vector>
 
 #define I18N_KEY_PREFIX "feature.cloth_simulation."
@@ -1583,6 +1584,18 @@ std::shared_ptr<ClothSim::FramePacket> ClothSimulation::CaptureForDclf(
 		}
 		if (scMode == 2u && (!topo.selfColDataBuffer || !topo.clothTriangleBuffer))
 			scMode = 0u;
+		if (scMode == 2u && !topo.usedProxyMesh) {
+			const uint64_t triPairs = uint64_t(topo.activeSimCount) * uint64_t(topo.clothTriangleCount);
+			constexpr uint64_t kMaxNonProxyTriPairs = 20'000'000ull;
+			if (triPairs > kMaxNonProxyTriPairs) {
+				scMode = 0u;
+				static std::unordered_set<const void*> loggedScSkip;
+				if (loggedScSkip.insert(&topo).second) {
+					logger::warn("[ClothSimulation] Disabled Point-Triangle self-collision on high-poly non-proxy '{}' ({} particles x {} tris = {}M pairs); enable Proxy Mesh for Point-Triangle self-collision",
+						geom->name.c_str(), topo.activeSimCount, topo.clothTriangleCount, triPairs / 1'000'000ull);
+				}
+			}
+		}
 		if (scMode == 1u && !topo.selfColDataBuffer)
 			scMode = 0u;
 
