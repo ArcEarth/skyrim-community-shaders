@@ -1063,21 +1063,31 @@ std::shared_ptr<ClothSim::FramePacket> ClothSimulation::CaptureForDclf(
 	RE::NiPoint3 baseWindDir{ 0.0f, 0.0f, 0.0f };
 	float baseWindSpeed = 0.0f;
 	float baseGust = 0.0f;
-	const bool interior = Util::IsGameInterior();
+	bool interior = Util::IsGameInterior();
+	if (interior) {
+		if (auto* sky = RE::Sky::GetSingleton(); sky && sky->mode.get() == RE::Sky::Mode::kFull)  // engine-read: game thread ShadingFieldCapture
+			interior = false;
+	}
+	float rawWindSpeed = 0.0f;
 	if (debugForceTestWind) {
 		baseWindDir = { std::cos(simTime * 0.4f) * debugTestWindSpeed, std::sin(simTime * 0.4f) * debugTestWindSpeed, 0.0f };
 		baseGust = 0.4f;
 	} else if (!interior) {
 		const auto& wind = Wind::Get();
+		rawWindSpeed = wind.speed;
 		baseGust = std::clamp(Wind::GetCameraGust(), 0.0f, 1.0f);
 		baseWindSpeed = 120.0f + 450.0f * std::clamp(wind.speed, 0.0f, 1.0f) + 380.0f * baseGust;
 		baseWindDir = { wind.direction.x, wind.direction.y, 0.0f };
-		static bool loggedWind = false;
-		if (!loggedWind) {
-			loggedWind = true;
-			logger::info("[ClothSimulation] Wind active: dir=({:.2f},{:.2f}) speed={:.2f} gust={:.2f} baseSpeed={:.0f} u/s",
-				wind.direction.x, wind.direction.y, wind.speed, baseGust, baseWindSpeed);
-		}
+	}
+	lastWindOutdoor = !interior;
+	lastWindDebug = float4(baseWindDir.x, baseWindDir.y, debugForceTestWind ? debugTestWindSpeed : baseWindSpeed, baseGust);
+	static bool hasLoggedWindState = false;
+	static bool lastLoggedInterior = false;
+	if (!hasLoggedWindState || lastLoggedInterior != interior) {
+		hasLoggedWindState = true;
+		lastLoggedInterior = interior;
+		logger::info("[ClothSimulation] Wind state: outdoor={} dir=({:.2f},{:.2f}) rawSpeed={:.2f} gust={:.2f} baseSpeed={:.0f} u/s windScale={:.2f}",
+			!interior, baseWindDir.x, baseWindDir.y, rawWindSpeed, baseGust, lastWindDebug.z, settings.WindScale);
 	}
 
 	const uint32_t budget = std::clamp(settings.MaxSimulatedInstances, 1u, 32u);

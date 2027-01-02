@@ -184,6 +184,19 @@ namespace
 		return (a_buf && a_buf->IsMaterialized()) ? a_buf->GetUAVShaderVisibleInfo(0).slot.index : 0u;
 	}
 
+	void ParticleUavBarrier(rhi::CommandList& a_commands, rhi::ResourceHandle a_buffer)
+	{
+		rhi::BufferBarrier barrier{};
+		barrier.buffer = a_buffer;
+		barrier.beforeAccess = rhi::ResourceAccessType::UnorderedAccess;
+		barrier.afterAccess = rhi::ResourceAccessType::UnorderedAccess;
+		barrier.beforeSync = rhi::ResourceSyncState::ComputeShading;
+		barrier.afterSync = rhi::ResourceSyncState::ComputeShading;
+		rhi::BarrierBatch batch{};
+		batch.buffers = rhi::Span<rhi::BufferBarrier>(&barrier, 1u);
+		a_commands.Barriers(batch);
+	}
+
 	struct FreeRange
 	{
 		std::uint32_t offset = 0;
@@ -248,7 +261,7 @@ struct ClothSimulationPasses::Impl
 		auto& cap = boneRingCapacity[slot];
 		if (!buf || a_requiredFloat4s > cap) {
 			cap = std::max({ a_requiredFloat4s, cap * 2u, kInitialBoneFloat4s });
-			buf = MakeStructured(cap, sizeof(float4), false, rhi::HeapType::HostVisibleCoherent, "ClothSimulation::CurBones");
+			buf = MakeStructured(cap, sizeof(float4), false, rhi::HeapType::HostVisibleDeviceLocal, "ClothSimulation::CurBones");
 		}
 		return buf;
 	}
@@ -425,6 +438,9 @@ namespace
 					if (simGroups == 0u)
 						continue;
 
+					auto& commands = a_recording.Commands();
+					const rhi::ResourceHandle particleHandle = item.particleStateBuffer->GetAPIResource().GetHandle();
+
 					const SkinTargetPushBlock skinPush{
 						.clothFrame = clothFrameHandle,
 						.simRestParticles = simRestSrv,
@@ -432,7 +448,7 @@ namespace
 						.particles = particlesUav,
 					};
 					a_frame.skinTarget->Dispatch(a_recording, ShaderBindings::Data(skinPush), simGroups, 1u, 1u);
-					a_recording.UavBarrier();
+					ParticleUavBarrier(commands, particleHandle);
 
 					const bool debugBypassSim = item.frameData.Flags[1] != 0u;
 					if (!item.resetSim && !debugBypassSim && item.frameData.SolverParams0.y > 1e-6f) {
@@ -442,6 +458,8 @@ namespace
 						const std::uint32_t stretchSrv = SrvIndexOrDummy(topo.stretchConstraintBuffer, dummySrv);
 						const std::uint32_t bendSrv = SrvIndexOrDummy(topo.bendConstraintBuffer, dummySrv);
 						const std::uint32_t layerSrv = SrvIndexOrDummy(topo.signedLayerConstraintBuffer, dummySrv);
+						const bool hasStretch = topo.stretchConstraintBuffer && !topo.stretchBatches.empty();
+						const bool hasBend = topo.bendConstraintBuffer && !topo.bendBatches.empty();
 
 						for (std::uint32_t s = 0; s < substeps; ++s) {
 							const float alpha = static_cast<float>(s + 1u) / static_cast<float>(substeps);
@@ -453,35 +471,42 @@ namespace
 								.substep = { 0u, 0u, 0.0f, alpha },
 							};
 							a_frame.predict->Dispatch(a_recording, ShaderBindings::Data(predictPush), simGroups, 1u, 1u);
-							a_recording.UavBarrier();
+							ParticleUavBarrier(commands, particleHandle);
 
-							if (topo.stretchConstraintBuffer && !topo.stretchBatches.empty()) {
-								for (const auto& batch : topo.stretchBatches) {
-									if (batch.count == 0u)
-										continue;
-									const SolveConstraintsPushBlock solvePush{
-										.clothFrame = clothFrameHandle,
-										.constraints = stretchSrv,
-										.particles = particlesUav,
-										.substep = { batch.offset, batch.count, stretchComp, alpha },
-									};
-									a_frame.solveConstraints->Dispatch(a_recording, ShaderBindings::Data(solvePush), (batch.count + 63u) / 64u, 1u, 1u);
-									a_recording.UavBarrier();
+							if (hasStretch || hasBend) {
+								commands.BindLayout(a_frame.solveConstraints->Layout(a_recording));
+								commands.BindPipeline(a_frame.solveConstraints->Pipeline(a_recording));
+
+								if (hasStretch) {
+									for (const auto& batch : topo.stretchBatches) {
+										if (batch.count == 0u)
+											continue;
+										const SolveConstraintsPushBlock solvePush{
+											.clothFrame = clothFrameHandle,
+											.constraints = stretchSrv,
+											.particles = particlesUav,
+											.substep = { batch.offset, batch.count, stretchComp, alpha },
+										};
+										commands.PushConstants(rhi::ShaderStage::Compute, 0, 0, 0, ShaderBindings::Words<SolveConstraintsPushBlock>(), ShaderBindings::Data(solvePush).data());
+										commands.Dispatch((batch.count + 63u) / 64u, 1u, 1u);
+										ParticleUavBarrier(commands, particleHandle);
+									}
 								}
-							}
 
-							if (topo.bendConstraintBuffer && !topo.bendBatches.empty()) {
-								for (const auto& batch : topo.bendBatches) {
-									if (batch.count == 0u)
-										continue;
-									const SolveConstraintsPushBlock solvePush{
-										.clothFrame = clothFrameHandle,
-										.constraints = bendSrv,
-										.particles = particlesUav,
-										.substep = { batch.offset, batch.count, bendComp, alpha },
-									};
-									a_frame.solveConstraints->Dispatch(a_recording, ShaderBindings::Data(solvePush), (batch.count + 63u) / 64u, 1u, 1u);
-									a_recording.UavBarrier();
+								if (hasBend) {
+									for (const auto& batch : topo.bendBatches) {
+										if (batch.count == 0u)
+											continue;
+										const SolveConstraintsPushBlock solvePush{
+											.clothFrame = clothFrameHandle,
+											.constraints = bendSrv,
+											.particles = particlesUav,
+											.substep = { batch.offset, batch.count, bendComp, alpha },
+										};
+										commands.PushConstants(rhi::ShaderStage::Compute, 0, 0, 0, ShaderBindings::Words<SolveConstraintsPushBlock>(), ShaderBindings::Data(solvePush).data());
+										commands.Dispatch((batch.count + 63u) / 64u, 1u, 1u);
+										ParticleUavBarrier(commands, particleHandle);
+									}
 								}
 							}
 
@@ -493,7 +518,7 @@ namespace
 								.substep = { 0u, 0u, 0.0f, alpha },
 							};
 							a_frame.collide->Dispatch(a_recording, ShaderBindings::Data(collidePush), simGroups, 1u, 1u);
-							a_recording.UavBarrier();
+							ParticleUavBarrier(commands, particleHandle);
 						}
 					}
 				}
@@ -699,7 +724,7 @@ void ClothSimulationPasses::Setup()
 	PublishedResources::Publish(*made->outputVertices);
 
 	made->frameLatch = RenderGraph::MakeLatch("ClothSimulation::SimFrameLatch", kLatchBytes);
-	made->dummyBuffer = MakeStructured(1u, sizeof(ClothSim::RenderRestVertexGPU), false, rhi::HeapType::HostVisibleCoherent, "ClothSimulation::DummySRV");
+	made->dummyBuffer = MakeStructured(1u, sizeof(ClothSim::RenderRestVertexGPU), false, rhi::HeapType::HostVisibleDeviceLocal, "ClothSimulation::DummySRV");
 	if (made->dummyBuffer) {
 		auto resource = made->dummyBuffer->GetAPIResource();
 		void* mapped = nullptr;

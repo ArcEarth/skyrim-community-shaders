@@ -319,6 +319,9 @@ void ClothSimulation::DrawDebugSection()
 			sampleRig.isSheltered ? ", Sheltered" : "",
 			sampleRig.forceFieldCount);
 	}
+	ImGui::Text("Wind: %.0f u/s | dir=(%.2f, %.2f) | gust=%.2f | outdoor=%s | scale=%.2f",
+		lastWindDebug.z, lastWindDebug.x, lastWindDebug.y, lastWindDebug.w,
+		lastWindOutdoor ? "Yes" : "No", settings.WindScale);
 	ImGui::Text(T(TKEY("debug_config_stats"), "Configs: %zu materials | %zu collider rigs | %u equipment rules | %u masks"),
 		configRegistry.GetMaterialNames().size(), configRegistry.GetColliderRigNames().size(),
 		configRegistry.GetEquipmentRuleCount(), configRegistry.GetLoadedMaskCount());

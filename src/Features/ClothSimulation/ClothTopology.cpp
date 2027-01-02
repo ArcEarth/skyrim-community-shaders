@@ -283,7 +283,7 @@ namespace ClothSim
 				false,
 				false,
 				false,
-				rhi::HeapType::HostVisibleCoherent);
+				rhi::HeapType::HostVisibleDeviceLocal);
 			if (!buf)
 				return nullptr;
 			buf->SetName(a_name);

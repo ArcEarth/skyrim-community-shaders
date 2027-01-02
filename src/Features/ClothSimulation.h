@@ -334,4 +334,6 @@ private:
 	uint32_t lastTotalFinalizeVerts = 0;
 	uint64_t lastMeshConfigGen = 0;
 	float lastBeginDrawMs = 0.0f;
+	float4 lastWindDebug{};  // xy = dir, z = baseSpeed, w = gust
+	bool lastWindOutdoor = false;
 };
