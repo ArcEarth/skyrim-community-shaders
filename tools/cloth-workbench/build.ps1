@@ -1,15 +1,21 @@
 $ErrorActionPreference = "Stop"
 
 $srcDir = $PSScriptRoot
+$repoRoot = (Resolve-Path "$srcDir\..\..").Path
 $outDir = "c:\Users\Yupen\Sources\skyrim-community-shaders\build\cloth-workbench"
-$vcpkgInc = "c:\Users\Yupen\Sources\skyrim-community-shaders\build\wt-cloth\build\ALL\vcpkg_installed\x64-windows-static-md-release\include"
+$vcpkgCandidates = @(
+    "c:\Users\Yupen\Sources\skyrim-community-shaders\build\org-cloth-all\vcpkg_installed\x64-windows-static-md-release\include",
+    "$repoRoot\build\ALL\vcpkg_installed\x64-windows-static-md-release\include",
+    "c:\Users\Yupen\Sources\skyrim-community-shaders\build\wt-cloth\build\ALL\vcpkg_installed\x64-windows-static-md-release\include"
+)
+$vcpkgInc = $vcpkgCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 $vcvars = "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
 
 if (-not (Test-Path $vcvars)) {
     throw "vcvars64.bat not found at $vcvars"
 }
-if (-not (Test-Path $vcpkgInc)) {
-    throw "vcpkg include dir not found at $vcpkgInc"
+if (-not $vcpkgInc) {
+    throw "vcpkg include dir not found in any candidate path: $($vcpkgCandidates -join ', ')"
 }
 
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null

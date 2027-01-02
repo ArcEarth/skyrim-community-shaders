@@ -25,6 +25,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -912,6 +913,14 @@ namespace
 			std::filesystem::path candidate = root_ / pFileName;
 			if (!std::filesystem::exists(candidate)) {
 				candidate = root_ / "ClothSimulation" / pFileName;
+			}
+			if (!std::filesystem::exists(candidate)) {
+				const auto repoRoot = root_.parent_path().parent_path().parent_path();
+				const std::string_view req(pFileName);
+				candidate = repoRoot / "package" / "Shaders" / pFileName;
+				if (!std::filesystem::exists(candidate) && req.starts_with("ORGModuleServices/")) {
+					candidate = repoRoot / "extern" / "ORGModuleServices" / "shaders" / req.substr(sizeof("ORGModuleServices/") - 1);
+				}
 			}
 			std::ifstream in(candidate, std::ios::binary | std::ios::ate);
 			if (!in.is_open()) return E_FAIL;

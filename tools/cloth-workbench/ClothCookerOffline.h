@@ -163,8 +163,9 @@ namespace ClothOffline
 		float4 ClothBodyCenter{ 0.0f, 0.0f, 0.0f, 0.0f };
 		float4 ClothSelfColParams{ 0.0f, 0.0f, 0.0f, 0.0f };
 		uint32_t ClothSelfColCounts[4]{ 0u, 0u, 1u, 0u };
+		uint32_t OutputSlice[4]{ 0u, 0u, 0u, 0u };
 	};
-	static_assert(sizeof(SimFrameCB) == 1616);
+	static_assert(sizeof(SimFrameCB) == 1632);
 	static_assert(sizeof(SimFrameCB) % 16 == 0);
 
 	// =========================================================================
