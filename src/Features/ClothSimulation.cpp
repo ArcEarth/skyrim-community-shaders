@@ -539,6 +539,21 @@ void ClothSimulation::RegisterOrTouchGeometry(RE::BSGeometry* a_geom, uint32_t a
 	if (rejectedGeometries.contains(a_geom))
 		return;
 
+	// Skip the player's 1st-person skeleton subtree so 1st-person armor meshes are never
+	// simulated or used to resolve 3rd-person body collider rigs.
+	if (auto* player = RE::PlayerCharacter::GetSingleton()) {  // engine-read: game thread ShadingFieldCapture
+		const RE::NiAVObject* firstPerson = player->Get3D(true);
+		const RE::NiAVObject* thirdPerson = player->Get3D(false);
+		if (firstPerson && firstPerson != thirdPerson) {
+			for (const RE::NiAVObject* cur = a_geom; cur; cur = cur->parent) {
+				if (cur == firstPerson) {
+					rejectedGeometries.insert(a_geom);
+					return;
+				}
+			}
+		}
+	}
+
 	const auto meshOv = ClothSim::MeshConfig::Lookup(a_geom);
 	if (meshOv.kind == ClothSim::MeshConfig::LookupKind::Disabled) {
 		rejectedGeometries.insert(a_geom);
@@ -1057,6 +1072,12 @@ std::shared_ptr<ClothSim::FramePacket> ClothSimulation::CaptureForDclf(
 		baseGust = std::clamp(Wind::GetCameraGust(), 0.0f, 1.0f);
 		baseWindSpeed = 120.0f + 450.0f * std::clamp(wind.speed, 0.0f, 1.0f) + 380.0f * baseGust;
 		baseWindDir = { wind.direction.x, wind.direction.y, 0.0f };
+		static bool loggedWind = false;
+		if (!loggedWind) {
+			loggedWind = true;
+			logger::info("[ClothSimulation] Wind active: dir=({:.2f},{:.2f}) speed={:.2f} gust={:.2f} baseSpeed={:.0f} u/s",
+				wind.direction.x, wind.direction.y, wind.speed, baseGust, baseWindSpeed);
+		}
 	}
 
 	const uint32_t budget = std::clamp(settings.MaxSimulatedInstances, 1u, 32u);
@@ -1195,6 +1216,16 @@ std::shared_ptr<ClothSim::FramePacket> ClothSimulation::CaptureForDclf(
 				inst.debugColliders = getOrEvalActorColliders(geom, skin, inst.config.colliderRigName, rootWorld, invRootWorld, cameraDist, inst);
 				inst.debugCollisionMargin = settings.CollisionMargin;
 				lastCapsuleCount = inst.debugColliders.capsuleCount;
+				const float windMult = settings.WindScale * (settings.OverrideMaterialPresets ? 1.0f : inst.config.material.windScale);
+				RE::NiPoint3 windWorld{ 0.0f, 0.0f, 0.0f };
+				if (debugForceTestWind) {
+					windWorld = baseWindDir;
+				} else if (!interior) {
+					const float windMag = baseWindSpeed * windMult;
+					windWorld = { baseWindDir.x * windMag, baseWindDir.y * windMag, 0.0f };
+				}
+				inst.debugWindWorld = windWorld;
+				inst.debugWindGust = baseGust;
 			}
 			item.pausedFrozen = true;
 			packet->items.push_back(std::move(item));

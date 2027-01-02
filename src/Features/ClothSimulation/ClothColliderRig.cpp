@@ -55,16 +55,18 @@ namespace ClothSim
 			if (a_name.empty())
 				return nullptr;
 
+			// Prefer the coherent actor skeleton root so a 1st-person skinInstance can never mix
+			// 1st-person bones with 3rd-person fallback bones inside one collider rig.
+			if (a_skeletonRoot) {
+				if (auto* found = a_skeletonRoot->GetObjectByName(RE::BSFixedString(a_name)))
+					return found;
+			}
 			if (a_skin && a_skin->skinData && a_skin->bones) {
 				const uint32_t count = a_skin->skinData->GetBoneCount();
 				for (uint32_t i = 0; i < count; ++i) {
 					if (auto* b = a_skin->bones[i]; b && !b->name.empty() && std::string_view(b->name.c_str()) == a_name)
 						return b;
 				}
-			}
-			if (a_skeletonRoot) {
-				if (auto* found = a_skeletonRoot->GetObjectByName(RE::BSFixedString(a_name)))
-					return found;
 			}
 			return nullptr;
 		}
