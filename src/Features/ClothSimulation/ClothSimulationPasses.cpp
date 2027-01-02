@@ -452,8 +452,11 @@ namespace
 			}
 
 			if (!a_frame.impl->loggedFirstDispatch.exchange(true, std::memory_order_relaxed)) {
-				logger::info("[ClothSimulation] First GPU simulate dispatch executed ({} cloths, {} bone rows, selfColTri={}, proxy={})",
-					count, pkt.bones.size(), anySelfColTri, anyProxy);
+				const auto& firstItem = pkt.items[0];
+				const bool compact0 = firstItem.frameData.Flags[3] != 0u;
+				const std::uint32_t vc0 = firstItem.topology ? (compact0 ? firstItem.topology->activeRenderVertexCount : firstItem.topology->renderVertexCount) : 0u;
+				logger::info("[ClothSimulation] First GPU simulate dispatch executed ({} cloths, {} bone rows, selfColTri={}, proxy={}, outUav={}, item0: outOff={}, verts={}, compact={})",
+					count, pkt.bones.size(), anySelfColTri, anyProxy, outUav, firstItem.frameData.OutputSlice[0], vc0, compact0);
 			}
 
 			// 5. Optional non-blocking async debug readback (for live 3D wireframe / tether overlay)

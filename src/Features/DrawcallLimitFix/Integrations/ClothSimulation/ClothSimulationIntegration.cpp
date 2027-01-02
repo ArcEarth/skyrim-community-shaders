@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -50,6 +51,7 @@ namespace DCLF::Integrations::ClothSimulation
 
 		struct ClothRowState
 		{
+			std::mutex mutex;
 			std::vector<std::uint32_t> slotToRow;
 			std::vector<std::uint32_t> freeRows;
 			std::uint32_t nextRow = 1u;  // row 0 = inactive (all zeros)
@@ -75,6 +77,9 @@ namespace DCLF::Integrations::ClothSimulation
 			a_capture.Put(a_slot, std::span(&encoded, 1));
 		}
 
+		std::atomic<bool> g_loggedFirstBind{ false };
+		std::atomic<bool> g_loggedFirstSample{ false };
+
 		void CaptureCloth(Api::ShadingFieldCapture& a_capture)
 		{
 			auto& feature = globals::features::clothSimulation;
@@ -85,6 +90,18 @@ namespace DCLF::Integrations::ClothSimulation
 			feature.CaptureForDclf(a_capture.objectGeometry, a_capture.changedObjects, a_capture.freedObjects, updates);
 
 			auto& state = RowState();
+			std::scoped_lock lock(state.mutex);
+
+			for (const std::uint32_t freedSlot : a_capture.freedObjects) {
+				if (freedSlot < state.slotToRow.size() && state.slotToRow[freedSlot] != 0u) {
+					const std::uint32_t oldRow = state.slotToRow[freedSlot];
+					state.unsent.emplace_back(oldRow, SliceRow{});
+					state.freeRows.push_back(oldRow);
+					state.slotToRow[freedSlot] = 0u;
+					PutSlotField(a_capture, freedSlot, 0u);
+				}
+			}
+
 			for (const auto& upd : updates) {
 				if (upd.slot >= state.slotToRow.size())
 					state.slotToRow.resize(static_cast<std::size_t>(upd.slot) + 1u, 0u);
@@ -109,10 +126,17 @@ namespace DCLF::Integrations::ClothSimulation
 					} else {
 						assigned = state.nextRow++;
 					}
-					PutSlotField(a_capture, upd.slot, assigned);
 				}
 
+				// Always submit the active row index so a ShadingRow resample (which zeros clothSlice)
+				// never disconnects the mesh from its live ClothSliceRow.
+				PutSlotField(a_capture, upd.slot, assigned);
 				state.unsent.emplace_back(assigned, upd.row);
+
+				if (!g_loggedFirstBind.exchange(true, std::memory_order_relaxed)) {
+					logger::info("[ClothSimulation] Bound DCLF slot {} -> cloth-slices row {} (voff={}, vcnt={}, blend={:.2f})",
+						upd.slot, assigned, upd.row.VertexOffset, upd.row.VertexCount, upd.row.BlendScale);
+				}
 			}
 
 			g_rowDemand.store(std::max(state.nextRow, 1u), std::memory_order_release);
@@ -121,6 +145,7 @@ namespace DCLF::Integrations::ClothSimulation
 		Api::FrameValueInput KickRows(const Api::FrameRowSetKick&)
 		{
 			auto& state = RowState();
+			std::scoped_lock lock(state.mutex);
 			const std::uint32_t count = std::max(state.nextRow, 1u);
 			g_rowDemand.store(count, std::memory_order_release);
 			if (!state.unsent.empty())
@@ -145,6 +170,10 @@ namespace DCLF::Integrations::ClothSimulation
 				if (at < rows.size()) {
 					rows[at] = row;
 					g_producedRows.Mark(at);
+					if (row.BlendScale > 0.0001f && row.VertexCount > 0u && !g_loggedFirstSample.exchange(true, std::memory_order_relaxed)) {
+						logger::info("[ClothSimulation] Sampled cloth-slices row {} (voff={}, vcnt={}, blend={:.2f}, totalRows={})",
+							at, row.VertexOffset, row.VertexCount, row.BlendScale, rows.size());
+					}
 				}
 			}
 		}
