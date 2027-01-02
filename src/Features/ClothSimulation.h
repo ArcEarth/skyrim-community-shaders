@@ -6,6 +6,7 @@
 #include "ClothSimulation/ClothTopology.h"
 #include "OverlayFeature.h"
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -276,6 +277,7 @@ public:
 private:
 	void RegisterOrTouchGeometry(RE::BSGeometry* a_geom, uint32_t a_slot);
 	void ClearInstances();
+	void RequestRecook(bool a_clearInstances, bool a_clearTopologyCache, bool a_clearRejected);
 
 	ClothSim::ConfigRegistry configRegistry;
 	ClothSim::SmpImporter smpImporter;
@@ -305,6 +307,12 @@ private:
 	bool simActiveThisFrame = false;
 	bool needsFullRescan = true;
 	bool pendingClearAllSlices = false;
+	std::atomic<bool> pendingClearInstances{ false };
+	std::atomic<bool> pendingClearTopologyCache{ false };
+	std::atomic<bool> pendingClearRejected{ false };
+	std::atomic<bool> pendingReloadConfigs{ false };
+	std::atomic<bool> pendingClearSmpCache{ false };
+	std::atomic<bool> pendingRestoreSmp{ false };
 
 	// Debug controls & 3D overlay toggles
 	bool debugBypassSim = false;

@@ -169,7 +169,7 @@ void ClothSimulation::DrawSettings()
 	}
 
 	if (ImGui::Checkbox(T(TKEY("auto_harvest"), "Auto-Harvest Unconfigured Cloth Bones"), &settings.AutoHarvestClothBones)) {
-		rejectedGeometries.clear();
+		RequestRecook(false, false, true);
 	}
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("auto_harvest_tooltip"), "Automatically simulate unconfigured outfits with skirt/cape/cloak bones in addition to Data/ClothSimulation/Equipment rules."));
@@ -178,9 +178,8 @@ void ClothSimulation::DrawSettings()
 	if (ImGui::Checkbox(T(TKEY("import_smp"), "Runtime Import HDT-SMP Cloths"), &settings.ImportSmpCloths)) {
 		smpHandoff.SetTakeoverEnabled(settings.ImportSmpCloths && settings.DisableSmpOnTakeover);
 		if (!settings.ImportSmpCloths)
-			smpHandoff.RestoreAllSmpPhysics();
-		ClearInstances();
-		rejectedGeometries.clear();
+			pendingRestoreSmp.store(true, std::memory_order_release);
+		RequestRecook(true, false, true);
 	}
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("import_smp_tooltip"), "Automatically reads HDT-SMP XML physics definitions on equipped outfits, caches extracted JSON profiles to Data/ClothSimulation/Cache/SMP/, and runs them on the GPU XPBD solver."));
@@ -189,8 +188,8 @@ void ClothSimulation::DrawSettings()
 	if (ImGui::Checkbox(T(TKEY("disable_smp_cpu"), "Disable FSMP CPU Physics on Takeover"), &settings.DisableSmpOnTakeover)) {
 		smpHandoff.SetTakeoverEnabled(settings.ImportSmpCloths && settings.DisableSmpOnTakeover);
 		if (!settings.DisableSmpOnTakeover)
-			smpHandoff.RestoreAllSmpPhysics();
-		rejectedGeometries.clear();
+			pendingRestoreSmp.store(true, std::memory_order_release);
+		RequestRecook(false, false, true);
 	}
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("disable_smp_cpu_tooltip"), "Automatically pauses hdtSMP64.dll CPU simulation for cloth meshes taken over by CS Cloth Simulation."));
@@ -207,24 +206,18 @@ void ClothSimulation::DrawSettings()
 		settings.Substeps = static_cast<uint32_t>(std::clamp(substeps, 1, 12));
 	}
 	if (ImGui::Checkbox(T(TKEY("enable_proxy_mesh"), "Auto Proxy Mesh (High-Poly Optimization)"), &settings.EnableProxyMesh)) {
-		ClearInstances();
-		topologyCache.clear();
-		rejectedGeometries.clear();
+		RequestRecook(true, true, true);
 	}
 	if (settings.EnableProxyMesh) {
 		int targetProxy = static_cast<int>(settings.ProxyTargetParticles);
 		ImGui::SliderInt(T(TKEY("proxy_target_particles"), "Proxy Target Particles"), &targetProxy, 256, 960);
 		settings.ProxyTargetParticles = static_cast<uint32_t>(std::clamp(targetProxy, 256, 960));
 		if (ImGui::IsItemDeactivatedAfterEdit()) {
-			ClearInstances();
-			topologyCache.clear();
-			rejectedGeometries.clear();
+			RequestRecook(true, true, true);
 		}
 	}
 	if (ImGui::Checkbox(T(TKEY("merge_split_parts"), "Merge Split Equipment Parts"), &settings.MergeSplitEquipmentParts)) {
-		ClearInstances();
-		topologyCache.clear();
-		rejectedGeometries.clear();
+		RequestRecook(true, true, true);
 	}
 
 	ImGui::SeparatorText(T(TKEY("forces_section"), "Forces & Wind"));
@@ -440,7 +433,7 @@ void ClothSimulation::Reset()
 {
 	ClothSim::MeshConfig::OnFrame();
 	if (globals::state && globals::state->frameCount % 600 == 0)
-		rejectedGeometries.clear();
+		pendingClearRejected.store(true, std::memory_order_release);
 }
 
 void ClothSimulation::GameReset()
@@ -494,6 +487,16 @@ void ClothSimulation::SyncLiveColliderRigParams(std::string_view a_rigName)
 		if (instPtr)
 			applyToResolved(instPtr->resolvedColliders);
 	}
+}
+
+void ClothSimulation::RequestRecook(bool a_clearInstances, bool a_clearTopologyCache, bool a_clearRejected)
+{
+	if (a_clearInstances)
+		pendingClearInstances.store(true, std::memory_order_release);
+	if (a_clearTopologyCache)
+		pendingClearTopologyCache.store(true, std::memory_order_release);
+	if (a_clearRejected)
+		pendingClearRejected.store(true, std::memory_order_release);
 }
 
 void ClothSimulation::ClearInstances()
@@ -885,6 +888,24 @@ std::shared_ptr<ClothSim::FramePacket> ClothSimulation::CaptureForDclf(
 	std::vector<SliceUpdate>& a_outSliceUpdates,
 	bool& a_outClearAllSlices)
 {
+	if (pendingRestoreSmp.exchange(false, std::memory_order_acq_rel))
+		smpHandoff.RestoreAllSmpPhysics();
+	if (pendingClearSmpCache.exchange(false, std::memory_order_acq_rel))
+		smpImporter.ClearDiskCache();
+	if (pendingReloadConfigs.exchange(false, std::memory_order_acq_rel)) {
+		pendingClearInstances.store(false, std::memory_order_relaxed);
+		pendingClearTopologyCache.store(false, std::memory_order_relaxed);
+		pendingClearRejected.store(false, std::memory_order_relaxed);
+		ReloadConfigsAndRecook();
+	} else {
+		if (pendingClearInstances.exchange(false, std::memory_order_acq_rel))
+			ClearInstances();
+		if (pendingClearTopologyCache.exchange(false, std::memory_order_acq_rel))
+			topologyCache.clear();
+		if (pendingClearRejected.exchange(false, std::memory_order_acq_rel))
+			rejectedGeometries.clear();
+	}
+
 	a_outSliceUpdates.clear();
 	a_outClearAllSlices = std::exchange(pendingClearAllSlices, false);
 	lastSimulatedCount = 0;

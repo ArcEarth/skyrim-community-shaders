@@ -329,12 +329,12 @@ void ClothSimulation::DrawDebugSection()
 		smpHandoff.GetDisabledEntryCount(),
 		smpHandoff.GetFrozenBoneCount());
 	if (Util::Button(T(TKEY("debug_smp_restore"), "Restore FSMP CPU Physics"))) {
-		smpHandoff.RestoreAllSmpPhysics();
+		pendingRestoreSmp.store(true, std::memory_order_release);
 	}
 	ImGui::SameLine();
 	if (Util::Button(T(TKEY("debug_smp_clear_cache"), "Clear SMP Cache & Recook"))) {
-		smpImporter.ClearDiskCache();
-		ReloadConfigsAndRecook();
+		pendingClearSmpCache.store(true, std::memory_order_release);
+		pendingReloadConfigs.store(true, std::memory_order_release);
 	}
 
 	ImGui::SeparatorText(T(TKEY("debug_visuals_header"), "3D Debug Visualizations"));
@@ -361,7 +361,7 @@ void ClothSimulation::DrawDebugSection()
 	}
 	ImGui::SameLine();
 	if (Util::Button(T(TKEY("debug_reload_configs"), "Reload Configs & Recook"))) {
-		ReloadConfigsAndRecook();
+		pendingReloadConfigs.store(true, std::memory_order_release);
 	}
 
 	if (!uniqueInstances.empty()) {
