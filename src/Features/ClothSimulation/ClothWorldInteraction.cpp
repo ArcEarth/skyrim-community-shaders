@@ -525,16 +525,13 @@ namespace ClothSim
 			GatherProjectileArray(projMgr->limited, g_frameForces);
 		}
 
-		// 3. Query global weather rain & wetness once per frame (reusing CS WetnessEffects when active)
-		g_frameInterior = Util::IsInterior();
+		// 3. Query global weather rain & wetness once per frame on the game thread
+		//    (avoid render-side WetnessEffects/PrecipitationOcclusion snapshot reads here).
+		g_frameInterior = Util::IsGameInterior();
 		g_frameRain = 0.0f;
 		g_frameWeatherWetness = 0.0f;
 		if (!g_frameInterior) {
-			if (globals::features::wetnessEffects.loaded && globals::features::wetnessEffects.settings.EnableWetnessEffects) {
-				const auto wd = globals::features::wetnessEffects.GetCommonBufferData();
-				g_frameRain = std::clamp(wd.Raining, 0.0f, 1.0f);
-				g_frameWeatherWetness = std::clamp(wd.Wetness, 0.0f, 1.0f);
-			} else if (auto* sky = RE::Sky::GetSingleton()) {  // engine-read: game thread ShadingFieldCapture
+			if (auto* sky = RE::Sky::GetSingleton()) {  // engine-read: game thread ShadingFieldCapture
 				if (sky->currentWeather && sky->currentWeather->data.flags.any(RE::TESWeather::WeatherDataFlag::kRainy)) {
 					g_frameRain = 0.65f;
 					g_frameWeatherWetness = 0.65f;

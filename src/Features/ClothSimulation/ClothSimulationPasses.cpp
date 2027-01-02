@@ -249,6 +249,8 @@ namespace
 	class ClothSimulatePass final : public org::TypedRenderGraphPass<ClothSimulatePass, SimulateFrame, SimulateBindings>
 	{
 	public:
+		static constexpr bool kRecordOnWorker = true;
+
 		explicit ClothSimulatePass(const ClothSimulationPasses::Impl* a_impl) :
 			impl(a_impl) {}
 

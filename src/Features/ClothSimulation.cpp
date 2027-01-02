@@ -12,6 +12,8 @@
 #include "Utils/Serialize.h"
 #include "Wind.h"
 
+#include "RE/P/PlayerCamera.h"
+
 #include <DirectXPackedVector.h>
 #include <algorithm>
 #include <bit>
@@ -993,7 +995,12 @@ void ClothSimulation::CaptureForDclf(
 	}
 
 	const float now = simTime;
-	const RE::NiPoint3 eyePos = Util::GetEyePosition();
+	RE::NiPoint3 eyePos{ 0.0f, 0.0f, 0.0f };
+	if (auto* playerCamera = RE::PlayerCamera::GetSingleton(); playerCamera && playerCamera->cameraRoot) {  // engine-read: game thread ShadingFieldCapture
+		eyePos = playerCamera->cameraRoot->world.translate;
+	} else if (auto* player = RE::PlayerCharacter::GetSingleton()) {  // engine-read: game thread ShadingFieldCapture
+		eyePos = player->GetPosition();
+	}
 	ClothSim::UpdateWorldForcesAndWeather(frameDt);
 
 	struct Candidate
@@ -1033,7 +1040,7 @@ void ClothSimulation::CaptureForDclf(
 	RE::NiPoint3 baseWindDir{ 0.0f, 0.0f, 0.0f };
 	float baseWindSpeed = 0.0f;
 	float baseGust = 0.0f;
-	const bool interior = Util::IsInterior();
+	const bool interior = Util::IsGameInterior();
 	if (debugForceTestWind) {
 		baseWindDir = { std::cos(simTime * 0.4f) * debugTestWindSpeed, std::sin(simTime * 0.4f) * debugTestWindSpeed, 0.0f };
 		baseGust = 0.4f;
@@ -1546,6 +1553,14 @@ void ClothSimulation::CaptureForDclf(
 	}
 
 	debugResetRequested = false;
+	static bool loggedSuppressed = false;
+	if (!candidates.empty() && lastSimulatedCount == 0 && !loggedSuppressed) {
+		loggedSuppressed = true;
+		logger::info("[ClothSimulation] {} candidates present but 0 simulated (eye=({:.1f},{:.1f},{:.1f}), nearest={:.1f}u, maxDist={:.1f}u, paused={}, dt={:.4f})",
+			candidates.size(), eyePos.x, eyePos.y, eyePos.z, candidates.front().dist, settings.MaxDistance, paused, frameDt);
+	} else if (lastSimulatedCount > 0) {
+		loggedSuppressed = false;
+	}
 	if (overlayVisible) {
 		auto snap = std::make_shared<DebugOverlaySnapshot>();
 		snap->instances.reserve(uniqueInstances.size());
