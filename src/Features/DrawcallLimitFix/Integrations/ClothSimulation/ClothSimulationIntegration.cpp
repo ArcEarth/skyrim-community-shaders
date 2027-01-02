@@ -210,8 +210,8 @@ namespace DCLF::Integrations::ClothSimulation
 				.kind = Api::PassKind::Compute,
 				.make = &MakeSimulate,
 				.cpuPipeline = true,
-				.recordAtExecution = false,
-				.gpuLate = false,
+				.recordAtExecution = true,
+				.gpuLate = true,
 			});
 		}
 

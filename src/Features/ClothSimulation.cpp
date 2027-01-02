@@ -506,6 +506,10 @@ void ClothSimulation::ClearInstances()
 	lastTotalActiveParticles = 0;
 	lastTotalConstraints = 0;
 	lastTotalFinalizeVerts = 0;
+	{
+		std::scoped_lock lock(debugSnapshotMutex);
+		debugSnapshot.reset();
+	}
 	ClothSimulationPasses::Get().SubmitFramePacket(nullptr);
 }
 
@@ -874,6 +878,10 @@ void ClothSimulation::CaptureForDclf(
 	simActiveThisFrame = loaded && settings.Enabled && !globals::state->isMapMenuOpen && !globals::state->isLoadingMenuOpen;
 
 	if (!simActiveThisFrame) {
+		{
+			std::scoped_lock lock(debugSnapshotMutex);
+			debugSnapshot.reset();
+		}
 		ClothSimulationPasses::Get().SubmitFramePacket(nullptr);
 		return;
 	}
@@ -976,6 +984,10 @@ void ClothSimulation::CaptureForDclf(
 	}
 
 	if (uniqueInstances.empty()) {
+		{
+			std::scoped_lock lock(debugSnapshotMutex);
+			debugSnapshot.reset();
+		}
 		ClothSimulationPasses::Get().SubmitFramePacket(nullptr);
 		return;
 	}
@@ -1130,8 +1142,11 @@ void ClothSimulation::CaptureForDclf(
 			continue;
 		}
 
-		if (readbackWanted && inst.debugParticlesPtr) {
-			inst.debugParticles = *inst.debugParticlesPtr;
+		if (readbackWanted) {
+			if (!inst.debugParticlesPtr)
+				inst.debugParticlesPtr = std::make_shared<ClothSim::DebugParticlesBox>();
+			std::scoped_lock lock(inst.debugParticlesPtr->mutex);
+			inst.debugParticles = inst.debugParticlesPtr->particles;
 		} else if (!inst.debugParticles.empty()) {
 			inst.debugParticles.clear();
 		}
@@ -1531,6 +1546,40 @@ void ClothSimulation::CaptureForDclf(
 	}
 
 	debugResetRequested = false;
+	if (overlayVisible) {
+		auto snap = std::make_shared<DebugOverlaySnapshot>();
+		snap->instances.reserve(uniqueInstances.size());
+		for (const auto& instPtr : uniqueInstances) {
+			const auto& inst = *instPtr;
+			if (!inst.simulatedThisFrame || !inst.topology)
+				continue;
+			DebugOverlayInstance di{};
+			di.topology = inst.topology;
+			const auto* primaryGeom = !inst.members.empty() ? inst.members.front().geometry.get() : nullptr;
+			const auto* skin = primaryGeom ? primaryGeom->GetGeometryRuntimeData().skinInstance.get() : nullptr;
+			di.actorKey = (skin && skin->rootParent) ? static_cast<const void*>(skin->rootParent) : static_cast<const void*>(primaryGeom);
+			di.rootWorld = inst.curRootWorld;
+			di.debugPetticoatActive = inst.debugPetticoatActive;
+			std::memcpy(di.debugPetticoatCapsules, inst.debugPetticoatCapsules, sizeof(di.debugPetticoatCapsules));
+			di.debugColliders = inst.debugColliders;
+			di.debugCollisionMargin = inst.debugCollisionMargin;
+			di.debugWindWorld = inst.debugWindWorld;
+			di.debugWindGust = inst.debugWindGust;
+			di.debugParticles = inst.debugParticles;
+			for (const auto& mem : inst.members) {
+				if (mem.geometry && mem.meshKeyHash != 0) {
+					const auto& wb = mem.geometry->worldBound;
+					di.highlights.push_back({ mem.meshKeyHash, wb.center, wb.radius });
+				}
+			}
+			snap->instances.push_back(std::move(di));
+		}
+		std::scoped_lock lock(debugSnapshotMutex);
+		debugSnapshot = std::move(snap);
+	} else {
+		std::scoped_lock lock(debugSnapshotMutex);
+		debugSnapshot.reset();
+	}
 	ClothSimulationPasses::Get().SubmitFramePacket(packet->items.empty() ? nullptr : std::move(packet));
 }
 

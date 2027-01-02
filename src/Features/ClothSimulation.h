@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -17,6 +18,11 @@
 namespace org
 {
 	class Buffer;
+}
+
+namespace ClothSim
+{
+	struct DebugParticlesBox;
 }
 
 namespace SceneRenderer::Api
@@ -161,10 +167,37 @@ public:
 		RE::NiPoint3 debugWindWorld{ 0.0f, 0.0f, 0.0f };
 		float debugWindGust = 0.0f;
 		float debugCollisionMargin = 0.5f;
-		std::shared_ptr<std::vector<ClothSim::SimParticleStateGPU>> debugParticlesPtr = std::make_shared<std::vector<ClothSim::SimParticleStateGPU>>();
+		std::shared_ptr<ClothSim::DebugParticlesBox> debugParticlesPtr;
 		std::vector<ClothSim::SimParticleStateGPU> debugParticles;
 
 		~ActiveInstance();
+	};
+
+	struct DebugHighlightBounds
+	{
+		size_t meshKeyHash = 0;
+		RE::NiPoint3 center{};
+		float radius = 0.0f;
+	};
+
+	struct DebugOverlayInstance
+	{
+		std::shared_ptr<const ClothSim::CookedTopology> topology;
+		const void* actorKey = nullptr;
+		RE::NiTransform rootWorld{};
+		bool debugPetticoatActive = false;
+		ClothSim::TaperedCapsuleGPU debugPetticoatCapsules[2]{};
+		ClothSim::ColliderRigState debugColliders{};
+		float debugCollisionMargin = 0.5f;
+		RE::NiPoint3 debugWindWorld{ 0.0f, 0.0f, 0.0f };
+		float debugWindGust = 0.0f;
+		std::vector<ClothSim::SimParticleStateGPU> debugParticles;
+		std::vector<DebugHighlightBounds> highlights;
+	};
+
+	struct DebugOverlaySnapshot
+	{
+		std::vector<DebugOverlayInstance> instances;
 	};
 
 	struct SliceUpdate
@@ -251,6 +284,8 @@ private:
 	std::unordered_map<uint32_t, const RE::BSGeometry*> slotToGeometry;
 	std::vector<std::shared_ptr<ActiveInstance>> uniqueInstances;
 	std::unordered_set<const RE::BSGeometry*> rejectedGeometries;
+	mutable std::mutex debugSnapshotMutex;
+	std::shared_ptr<const DebugOverlaySnapshot> debugSnapshot;
 
 	uint64_t instanceSetGen = 1;
 	uint64_t packetSerial = 1;

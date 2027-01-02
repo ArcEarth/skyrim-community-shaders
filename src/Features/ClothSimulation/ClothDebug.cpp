@@ -405,7 +405,15 @@ void ClothSimulation::DrawDebugSection()
 
 void ClothSimulation::DrawOverlay()
 {
-	if (!IsOverlayVisible() || activeInstances.empty())
+	if (!IsOverlayVisible())
+		return;
+
+	std::shared_ptr<const DebugOverlaySnapshot> snap;
+	{
+		std::scoped_lock lock(debugSnapshotMutex);
+		snap = debugSnapshot;
+	}
+	if (!snap || snap->instances.empty())
 		return;
 
 	auto* niCamera = GetPlayerNiCamera();
@@ -423,27 +431,25 @@ void ClothSimulation::DrawOverlay()
 	const size_t highlightHash = ClothSim::MeshConfig::GetHighlightKeyHash();
 	bool highlightDrawn = false;
 	std::unordered_set<const void*> drawnColliderActors;
-	for (const auto& instPtr : uniqueInstances) {
-		const auto& inst = *instPtr;
-		if (!inst.simulatedThisFrame || !inst.topology)
+	for (const auto& inst : snap->instances) {
+		if (!inst.topology)
 			continue;
 
-		const RE::NiTransform& rootWorld = inst.curRootWorld;
+		const RE::NiTransform& rootWorld = inst.rootWorld;
 
 		// 0. Per-Mesh Config selection highlight (matches any merged member!)
 		bool anyMemberHighlighted = false;
 		if (highlightHash != 0) {
-			for (const auto& mem : inst.members) {
-				if (mem.meshKeyHash == highlightHash && mem.geometry) {
+			for (const auto& hi : inst.highlights) {
+				if (hi.meshKeyHash == highlightHash) {
 					highlightDrawn = true;
 					anyMemberHighlighted = true;
-					const auto& wb = mem.geometry->worldBound;
-					const float r = std::clamp(wb.radius, 8.0f, 90.0f);
+					const float r = std::clamp(hi.radius, 8.0f, 90.0f);
 					const RE::NiPoint3 u{ 1.0f, 0.0f, 0.0f }, v{ 0.0f, 1.0f, 0.0f }, w{ 0.0f, 0.0f, 1.0f };
 					const ImU32 hiCol = IM_COL32(255, 65, 220, 235);
-					DrawRing3D(dl, niCamera, display, wb.center, u, v, r, hiCol, 2.4f, false);
-					DrawRing3D(dl, niCamera, display, wb.center, u, w, r, hiCol, 2.0f, true);
-					DrawRing3D(dl, niCamera, display, wb.center, v, w, r, hiCol, 2.0f, true);
+					DrawRing3D(dl, niCamera, display, hi.center, u, v, r, hiCol, 2.4f, false);
+					DrawRing3D(dl, niCamera, display, hi.center, u, w, r, hiCol, 2.0f, true);
+					DrawRing3D(dl, niCamera, display, hi.center, v, w, r, hiCol, 2.0f, true);
 				}
 			}
 		}
@@ -469,10 +475,7 @@ void ClothSimulation::DrawOverlay()
 
 		// 1. 3D Tapered Body Colliders + Floor Plane Ring (deduplicated per actor)
 		if (debugShowColliders) {
-			const auto* primaryGeom = !inst.members.empty() ? inst.members.front().geometry.get() : nullptr;
-			const auto* skin = primaryGeom ? primaryGeom->GetGeometryRuntimeData().skinInstance.get() : nullptr;
-			const void* actorKey = (skin && skin->rootParent) ? static_cast<const void*>(skin->rootParent) : static_cast<const void*>(primaryGeom);
-			if (drawnColliderActors.insert(actorKey).second) {
+			if (drawnColliderActors.insert(inst.actorKey).second) {
 				const auto& rig = inst.debugColliders;
 				const float worldScale = std::max(rootWorld.scale, 0.01f);
 				for (uint32_t ci = 0; ci < rig.capsuleCount; ++ci) {

@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string_view>
 #include <vector>
 
@@ -17,6 +18,13 @@ namespace org
 
 namespace ClothSim
 {
+	/** @brief Thread-safe handoff box for async GPU debug particle readback. */
+	struct DebugParticlesBox
+	{
+		mutable std::mutex mutex;
+		std::vector<SimParticleStateGPU> particles;
+	};
+
 	/** @brief Mirrors ClothSimFrameCB in ClothCommon.hlsli (bound as CBUFFER in compute passes). */
 	struct alignas(16) SimFrameCB
 	{
@@ -60,7 +68,7 @@ namespace ClothSim
 		std::shared_ptr<CookedTopology> topology;
 		std::shared_ptr<org::Buffer> particleStateBuffer;
 		std::shared_ptr<org::Buffer> proxyFrameBuffer;
-		std::shared_ptr<std::vector<SimParticleStateGPU>> debugParticlesOut;
+		std::shared_ptr<DebugParticlesBox> debugParticlesOut;
 		SimFrameCB frameData{};
 		bool resetSim = false;
 		bool pausedFrozen = false;

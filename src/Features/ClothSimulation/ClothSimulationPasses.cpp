@@ -11,12 +11,15 @@
 #include <Render/LatchBlock.h>
 #include <Render/PassBuilders.h>
 #include <Render/RunReadback.h>
+#include <Render/RunSlots.h>
 #include <RenderPasses/Base/TypedRenderGraphPass.h>
 #include <Resources/Buffers/Buffer.h>
 #include <Resources/Buffers/VersionedBuffer.h>
 #include <rhi.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <utility>
@@ -30,6 +33,22 @@ namespace
 	constexpr std::uint32_t kDebugReadbackRegions = 4u;
 	constexpr std::uint32_t kDebugMaxParticles = 1024u;
 	constexpr std::uint32_t kDebugReadbackBytes = kDebugMaxParticles * static_cast<std::uint32_t>(sizeof(ClothSim::SimParticleStateGPU));
+	constexpr std::size_t kBoneRingSize = 4u;
+
+	struct RunPayload
+	{
+		std::shared_ptr<const ClothSim::FramePacket> packet;
+		std::shared_ptr<org::Buffer> curBones;
+		std::shared_ptr<org::Buffer> selfColScratch;
+		std::uint32_t count = 0;
+	};
+
+	struct ReadbackRegionState
+	{
+		std::weak_ptr<ClothSim::DebugParticlesBox> target;
+		std::uint32_t count = 0;
+		bool pending = false;
+	};
 
 	struct FusedPushBlock
 	{
@@ -143,10 +162,16 @@ struct ClothSimulationPasses::Impl
 	std::shared_ptr<org::LatchBlock> frameLatch;
 	std::shared_ptr<org::Buffer> dummyBuffer;
 	std::shared_ptr<org::RunReadback> debugReadback;
+	org::RunSlots<RunPayload> runs;
+	mutable std::atomic<bool> loggedFirstDispatch{ false };
+
+	mutable std::mutex readbackMutex;
+	mutable std::array<ReadbackRegionState, kDebugReadbackRegions> readbackRegions{};
 
 	mutable std::mutex bonesMutex;
-	mutable std::shared_ptr<org::Buffer> curBonesBuffer;
-	mutable std::uint32_t boneFloat4Capacity = 0;
+	mutable std::array<std::shared_ptr<org::Buffer>, kBoneRingSize> boneRing{};
+	mutable std::array<std::uint32_t, kBoneRingSize> boneRingCapacity{};
+	mutable std::size_t boneRingNext = 0;
 
 	mutable std::mutex scratchMutex;
 	mutable std::shared_ptr<org::Buffer> selfColScratchBuffer;
@@ -158,22 +183,27 @@ struct ClothSimulationPasses::Impl
 	mutable std::mutex arenaMutex;
 	std::vector<FreeRange> freeList{ { 0u, ClothSimulationPasses::kArenaMaxVertices } };
 
-	void EnsureBoneCapacity(std::uint32_t a_requiredFloat4s) const
+	std::shared_ptr<org::Buffer> AcquireBoneBuffer(std::uint32_t a_requiredFloat4s) const
 	{
 		std::scoped_lock lock(bonesMutex);
-		if (curBonesBuffer && a_requiredFloat4s <= boneFloat4Capacity)
-			return;
-		boneFloat4Capacity = std::max({ a_requiredFloat4s, boneFloat4Capacity * 2u, kInitialBoneFloat4s });
-		curBonesBuffer = MakeStructured(boneFloat4Capacity, sizeof(float4), false, rhi::HeapType::HostVisibleCoherent, "ClothSimulation::CurBones");
+		const std::size_t slot = boneRingNext++ % kBoneRingSize;
+		auto& buf = boneRing[slot];
+		auto& cap = boneRingCapacity[slot];
+		if (!buf || a_requiredFloat4s > cap) {
+			cap = std::max({ a_requiredFloat4s, cap * 2u, kInitialBoneFloat4s });
+			buf = MakeStructured(cap, sizeof(float4), false, rhi::HeapType::HostVisibleCoherent, "ClothSimulation::CurBones");
+		}
+		return buf;
 	}
 
-	void EnsureScratchCapacity(std::uint32_t a_requiredParticles) const
+	std::shared_ptr<org::Buffer> EnsureScratchCapacity(std::uint32_t a_requiredParticles) const
 	{
 		std::scoped_lock lock(scratchMutex);
-		if (selfColScratchBuffer && a_requiredParticles <= scratchParticleCapacity)
-			return;
-		scratchParticleCapacity = std::max({ a_requiredParticles, scratchParticleCapacity * 2u, kInitialScratchParticles });
-		selfColScratchBuffer = MakeStructured(scratchParticleCapacity, sizeof(ClothSim::SelfColScratchGPU), true, rhi::HeapType::DeviceLocal, "ClothSimulation::SelfColScratch");
+		if (!selfColScratchBuffer || a_requiredParticles > scratchParticleCapacity) {
+			scratchParticleCapacity = std::max({ a_requiredParticles, scratchParticleCapacity * 2u, kInitialScratchParticles });
+			selfColScratchBuffer = MakeStructured(scratchParticleCapacity, sizeof(ClothSim::SelfColScratchGPU), true, rhi::HeapType::DeviceLocal, "ClothSimulation::SelfColScratch");
+		}
+		return selfColScratchBuffer;
 	}
 
 	std::shared_ptr<const ClothSim::FramePacket> TakePacket() const
@@ -192,27 +222,26 @@ namespace
 
 	struct SimulateFrame
 	{
-		std::shared_ptr<const ClothSim::FramePacket> packet;
+		const ClothSimulationPasses::Impl* impl = nullptr;
 		std::shared_ptr<org::LatchBlock> latchRef;
 		std::shared_ptr<org::RunReadback> debugReadback;
-		std::shared_ptr<org::Buffer> curBones;
-		std::shared_ptr<org::Buffer> selfColScratch;
 		std::shared_ptr<org::Buffer> dummy;
 		std::shared_ptr<const ComputeProgram> simulateFused;
 		std::shared_ptr<const ComputeProgram> selfCollideTri;
 		std::shared_ptr<const ComputeProgram> selfCollideApply;
 		std::shared_ptr<const ComputeProgram> proxyNormals;
 		std::shared_ptr<const ComputeProgram> finalize;
-		std::uint32_t latchHandleOffsetCount = 0;
 
 		bool operator==(const SimulateFrame& a_other) const
 		{
-			return packet == a_other.packet &&
+			return impl == a_other.impl &&
 			       latchRef == a_other.latchRef &&
 			       debugReadback == a_other.debugReadback &&
-			       curBones == a_other.curBones &&
-			       selfColScratch == a_other.selfColScratch &&
+			       dummy == a_other.dummy &&
 			       simulateFused == a_other.simulateFused &&
+			       selfCollideTri == a_other.selfCollideTri &&
+			       selfCollideApply == a_other.selfCollideApply &&
+			       proxyNormals == a_other.proxyNormals &&
 			       finalize == a_other.finalize;
 		}
 	};
@@ -239,19 +268,12 @@ namespace
 			FrameAnchors::RevisionOf(a_out, impl->selfCollideApply.Get().get());
 			FrameAnchors::RevisionOf(a_out, impl->proxyNormals.Get().get());
 			FrameAnchors::RevisionOf(a_out, impl->finalize.Get().get());
-			if (const auto pkt = impl->TakePacket()) {
-				a_out.push_back(pkt->instanceSetGen);
-				a_out.push_back(static_cast<std::uint64_t>(pkt->items.size()));
-			} else {
-				a_out.push_back(0ull);
-				a_out.push_back(0ull);
-			}
 		}
 
 		SimulateFrame Prepare(const SimulateBindings&, const org::PassPrepareContext&) const
 		{
 			SimulateFrame frame{};
-			frame.packet = impl->TakePacket();
+			frame.impl = impl;
 			frame.latchRef = impl->frameLatch;
 			frame.debugReadback = impl->debugReadback;
 			frame.dummy = impl->dummyBuffer;
@@ -260,45 +282,37 @@ namespace
 			frame.selfCollideApply = impl->selfCollideApply.Get();
 			frame.proxyNormals = impl->proxyNormals.Get();
 			frame.finalize = impl->finalize.Get();
-
-			if (!frame.packet || frame.packet->items.empty())
-				return frame;
-
-			{
-				std::scoped_lock lock(impl->bonesMutex);
-				frame.curBones = impl->curBonesBuffer;
-			}
-			{
-				std::scoped_lock lock(impl->scratchMutex);
-				frame.selfColScratch = impl->selfColScratchBuffer;
-			}
-			frame.latchHandleOffsetCount = std::min<std::uint32_t>(
-				static_cast<std::uint32_t>(frame.packet->items.size()),
-				ClothSimulationPasses::kMaxSimulatedCloths);
 			return frame;
+		}
+
+		static bool SkipsAtExecution(const SimulateBindings&, const SimulateFrame& a_frame, const org::PassRecordContext& a_recording)
+		{
+			return !a_frame.impl || !a_frame.simulateFused || !a_frame.finalize || !a_frame.dummy || !a_frame.impl->runs.Holds(a_recording.Run());
 		}
 
 		static void Record(const SimulateBindings& a_bindings, const SimulateFrame& a_frame, org::PassRecordContext& a_recording)
 		{
-			if (!a_frame.packet || a_frame.packet->items.empty() || !a_frame.simulateFused || !a_frame.finalize || !a_frame.dummy)
-				return;
-			if (!a_frame.latchHandleOffsetCount)
+			if (!a_frame.impl || !a_frame.simulateFused || !a_frame.finalize || !a_frame.dummy)
 				return;
 
-			const auto& pkt = *a_frame.packet;
 			const org::RunRef run = a_recording.Run();
+			const auto runData = a_frame.impl->runs.Find(run);
+			if (!runData || !runData->packet || runData->packet->items.empty() || !runData->count)
+				return;
+
+			const auto& pkt = *runData->packet;
 			const std::uint32_t dummySrv = a_frame.dummy->GetSRVInfo(0).slot.index;
-			const std::uint32_t bonesSrv = SrvIndexOrDummy(a_frame.curBones, dummySrv);
+			const std::uint32_t bonesSrv = SrvIndexOrDummy(runData->curBones, dummySrv);
 			const std::uint32_t outUav = a_recording.Index(a_bindings.outputVertices);
 
-			a_recording.Retain(a_frame.packet);
+			a_recording.Retain(runData);
 			a_recording.Retain(a_frame.dummy);
-			if (a_frame.curBones)
-				a_recording.Retain(a_frame.curBones);
-			if (a_frame.selfColScratch)
-				a_recording.Retain(a_frame.selfColScratch);
+			if (runData->curBones)
+				a_recording.Retain(runData->curBones);
+			if (runData->selfColScratch)
+				a_recording.Retain(runData->selfColScratch);
 
-			const std::uint32_t count = a_frame.latchHandleOffsetCount;
+			const std::uint32_t count = runData->count;
 			bool anySim = false;
 			bool anySelfColTri = false;
 			bool anyProxy = false;
@@ -339,9 +353,9 @@ namespace
 			a_recording.UavBarrier();
 
 			// 2. Optional multi-workgroup Point-Triangle Self-Collision (2 iterations)
-			if (anySelfColTri && a_frame.selfCollideTri && a_frame.selfCollideApply && a_frame.selfColScratch) {
-				const std::uint32_t scratchSrv = SrvIndexOrDummy(a_frame.selfColScratch, dummySrv);
-				const std::uint32_t scratchUav = UavIndexOf(a_frame.selfColScratch);
+			if (anySelfColTri && a_frame.selfCollideTri && a_frame.selfCollideApply && runData->selfColScratch) {
+				const std::uint32_t scratchSrv = SrvIndexOrDummy(runData->selfColScratch, dummySrv);
+				const std::uint32_t scratchUav = UavIndexOf(runData->selfColScratch);
 				for (std::uint32_t iter = 0; iter < 2u; ++iter) {
 					bool dispatchedTri = false;
 					for (std::uint32_t i = 0; i < count; ++i) {
@@ -409,7 +423,7 @@ namespace
 				a_recording.UavBarrier();
 			}
 
-			// 4. FinalizeTBN into shared ClothOutputVertices arena (t66)
+			// 4. FinalizeTBN into shared ClothOutputVertices arena (t16)
 			for (std::uint32_t i = 0; i < count; ++i) {
 				const auto& item = pkt.items[i];
 				if (item.pausedFrozen || !item.topology || !item.particleStateBuffer)
@@ -435,13 +449,18 @@ namespace
 				a_frame.finalize->Dispatch(a_recording, ShaderBindings::Data(push), groups, 1u, 1u);
 			}
 
+			if (!a_frame.impl->loggedFirstDispatch.exchange(true, std::memory_order_relaxed)) {
+				logger::info("[ClothSimulation] First GPU simulate dispatch executed ({} cloths, {} bone rows, selfColTri={}, proxy={})",
+					count, pkt.bones.size(), anySelfColTri, anyProxy);
+			}
+
 			// 5. Optional non-blocking async debug readback (for live 3D wireframe / tether overlay)
 			if (a_frame.debugReadback) {
 				const std::uint32_t region = a_frame.debugReadback->RegionOf(run);
-				if (region != org::RunReadback::kNoRegion) {
+				if (region != org::RunReadback::kNoRegion && region < kDebugReadbackRegions) {
 					for (std::uint32_t i = 0; i < count; ++i) {
 						const auto& item = pkt.items[i];
-						if (!item.readbackDebug || !item.particleStateBuffer || !item.topology || item.debugReadbackSlot > 0u)
+						if (!item.readbackDebug || !item.debugParticlesOut || !item.particleStateBuffer || !item.topology || item.debugReadbackSlot > 0u)
 							continue;
 						const std::uint32_t pCount = std::min(item.topology->activeSimCount, kDebugMaxParticles);
 						if (pCount == 0u)
@@ -453,6 +472,9 @@ namespace
 							item.particleStateBuffer->GetAPIResource().GetHandle(),
 							0ull,
 							std::uint64_t(pCount) * sizeof(ClothSim::SimParticleStateGPU));
+						std::scoped_lock lock(a_frame.impl->readbackMutex);
+						a_frame.impl->readbackRegions[region] = { item.debugParticlesOut, pCount, true };
+						break;
 					}
 				}
 			}
@@ -504,8 +526,8 @@ void ClothSimulationPasses::Setup()
 		}
 	}
 
-	made->EnsureBoneCapacity(kInitialBoneFloat4s);
-	made->EnsureScratchCapacity(kInitialScratchParticles);
+	(void)made->AcquireBoneBuffer(kInitialBoneFloat4s);
+	(void)made->EnsureScratchCapacity(kInitialScratchParticles);
 
 	made->debugReadback = org::RunReadback::CreateRegions(
 		"ClothSimulation::DebugParticles",
@@ -579,15 +601,41 @@ void ClothSimulationPasses::CommitShadow(const org::RunRef& a_run)
 {
 	if (!impl)
 		return;
+
+	// Complete any previous async debug particle readback whose staging region is now idle.
+	if (impl->debugReadback) {
+		const std::uint32_t region = impl->debugReadback->RegionOf(a_run);
+		if (region != org::RunReadback::kNoRegion && region < kDebugReadbackRegions) {
+			ReadbackRegionState done{};
+			{
+				std::scoped_lock lock(impl->readbackMutex);
+				if (impl->readbackRegions[region].pending) {
+					done = std::exchange(impl->readbackRegions[region], {});
+				}
+			}
+			if (done.pending && done.count > 0u) {
+				if (auto box = done.target.lock()) {
+					impl->debugReadback->ReadRegion(region, [&](const std::byte* a_data) {
+						if (!a_data)
+							return;
+						std::scoped_lock lock(box->mutex);
+						box->particles.resize(done.count);
+						std::memcpy(box->particles.data(), a_data, done.count * sizeof(ClothSim::SimParticleStateGPU));
+					});
+				}
+			}
+		}
+	}
+
 	const auto pkt = impl->TakePacket();
 	if (!pkt || pkt->items.empty())
 		return;
 
+	std::shared_ptr<org::Buffer> curBones;
 	if (!pkt->bones.empty()) {
-		impl->EnsureBoneCapacity(static_cast<std::uint32_t>(pkt->bones.size()));
-		std::scoped_lock lock(impl->bonesMutex);
-		if (impl->curBonesBuffer && impl->curBonesBuffer->IsMaterialized()) {
-			auto resource = impl->curBonesBuffer->GetAPIResource();
+		curBones = impl->AcquireBoneBuffer(static_cast<std::uint32_t>(pkt->bones.size()));
+		if (curBones && curBones->IsMaterialized()) {
+			auto resource = curBones->GetAPIResource();
 			void* mapped = nullptr;
 			resource.Map(&mapped);
 			if (mapped) {
@@ -598,8 +646,7 @@ void ClothSimulationPasses::CommitShadow(const org::RunRef& a_run)
 		}
 	}
 
-	if (pkt->requiredScratchParticles > 0u)
-		impl->EnsureScratchCapacity(pkt->requiredScratchParticles);
+	auto selfColScratch = impl->EnsureScratchCapacity(pkt->requiredScratchParticles);
 
 	const std::uint32_t count = std::min<std::uint32_t>(static_cast<std::uint32_t>(pkt->items.size()), kMaxSimulatedCloths);
 	if (impl->frameLatch) {
@@ -607,25 +654,12 @@ void ClothSimulationPasses::CommitShadow(const org::RunRef& a_run)
 			impl->frameLatch->WriteValue(a_run, i * kSimFrameStride, pkt->items[i].frameData);
 	}
 
-	if (impl->debugReadback) {
-		const std::uint32_t region = impl->debugReadback->RegionOf(a_run);
-		if (region != org::RunReadback::kNoRegion) {
-			for (std::uint32_t i = 0; i < count; ++i) {
-				const auto& item = pkt->items[i];
-				if (!item.readbackDebug || !item.debugParticlesOut || !item.topology || item.debugReadbackSlot > 0u)
-					continue;
-				const std::uint32_t pCount = std::min(item.topology->activeSimCount, kDebugMaxParticles);
-				if (pCount == 0u)
-					continue;
-				impl->debugReadback->ReadRegion(region, [&](const std::byte* a_data) {
-					if (!a_data)
-						return;
-					item.debugParticlesOut->resize(pCount);
-					std::memcpy(item.debugParticlesOut->data(), a_data, pCount * sizeof(ClothSim::SimParticleStateGPU));
-				});
-			}
-		}
-	}
+	auto payload = std::make_shared<RunPayload>();
+	payload->packet = pkt;
+	payload->curBones = std::move(curBones);
+	payload->selfColScratch = std::move(selfColScratch);
+	payload->count = count;
+	impl->runs.Store(a_run, std::move(payload));
 }
 
 std::shared_ptr<org::RenderPass> ClothSimulationPasses::MakeSimulatePass() const
