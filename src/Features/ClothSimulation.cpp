@@ -1057,7 +1057,9 @@ std::shared_ptr<ClothSim::FramePacket> ClothSimulation::CaptureForDclf(
 	}
 
 	std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
-		return a.dist < b.dist;
+		if (a.dist != b.dist)
+			return a.dist < b.dist;
+		return a.inst < b.inst;
 	});
 
 	RE::NiPoint3 baseWindDir{ 0.0f, 0.0f, 0.0f };
@@ -1147,8 +1149,9 @@ std::shared_ptr<ClothSim::FramePacket> ClothSimulation::CaptureForDclf(
 		return a_inst.debugColliders;
 	};
 
+	constexpr uint32_t kDebugMaxParticles = 16384u;
 	uint32_t scratchOffset = 0u;
-	uint32_t debugSlotAssigned = 0u;
+	uint32_t debugParticlesBudgetUsed = 0u;
 
 	for (size_t i = 0; i < candidates.size(); ++i) {
 		auto& inst = *candidates[i].inst;
@@ -1203,7 +1206,9 @@ std::shared_ptr<ClothSim::FramePacket> ClothSimulation::CaptureForDclf(
 			continue;
 		}
 
-		if (readbackWanted) {
+		const bool wantReadbackForInst = readbackWanted && (debugParticlesBudgetUsed + topo.activeSimCount <= kDebugMaxParticles);
+		if (wantReadbackForInst) {
+			debugParticlesBudgetUsed += topo.activeSimCount;
 			if (!inst.debugParticlesPtr)
 				inst.debugParticlesPtr = std::make_shared<ClothSim::DebugParticlesBox>();
 			std::scoped_lock lock(inst.debugParticlesPtr->mutex);
@@ -1216,9 +1221,8 @@ std::shared_ptr<ClothSim::FramePacket> ClothSimulation::CaptureForDclf(
 		item.topology = inst.topology;
 		item.particleStateBuffer = inst.particleStateBuffer;
 		item.proxyFrameBuffer = inst.proxyFrameBuffer;
-		item.debugParticlesOut = readbackWanted ? inst.debugParticlesPtr : nullptr;
-		item.readbackDebug = readbackWanted && (debugSlotAssigned == 0u);
-		item.debugReadbackSlot = item.readbackDebug ? debugSlotAssigned++ : 1u;
+		item.debugParticlesOut = wantReadbackForInst ? inst.debugParticlesPtr : nullptr;
+		item.readbackDebug = wantReadbackForInst;
 
 		const bool isPlayer = (findOwnerActor(geom) == RE::PlayerCharacter::GetSingleton());  // engine-read: game thread ShadingFieldCapture
 		if (frameDt <= 1e-6f && inst.hasPrevFrame && !debugResetRequested) {

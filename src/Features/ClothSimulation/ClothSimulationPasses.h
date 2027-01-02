@@ -4,6 +4,7 @@
 #include "RenderGraph/Port.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -54,6 +55,12 @@ namespace ClothSim
 		uint32_t OutputSlice[4]{};  // x = outputArenaVertexOffset, y = scratchVertexOffset
 	};
 	static_assert(sizeof(SimFrameCB) % 16 == 0);
+	static_assert(offsetof(SimFrameCB, GravityLocal) == 48);
+	static_assert(offsetof(SimFrameCB, WindLocal) == 64);
+	static_assert(offsetof(SimFrameCB, SolverParams0) == 80);
+	static_assert(offsetof(SimFrameCB, SolverParams1) == 96);
+	static_assert(offsetof(SimFrameCB, WaterParams) == 1248);
+	static_assert(offsetof(SimFrameCB, OutputSlice) == 1616);
 
 	/** @brief Mirrors ClothSelfColScratch in ClothCommon.hlsli. */
 	struct alignas(16) SelfColScratchGPU
@@ -76,7 +83,6 @@ namespace ClothSim
 		bool pausedFrozen = false;
 		uint32_t selfColMode = 0;
 		bool readbackDebug = false;
-		uint32_t debugReadbackSlot = 0;
 	};
 
 	/** @brief Slice row update carried inside the frame packet so t24 and t16 come from the same FrameTicket. */

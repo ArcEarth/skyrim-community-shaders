@@ -528,6 +528,10 @@ namespace ClothSim
 		// 3. Query global weather rain & wetness once per frame on the game thread
 		//    (avoid render-side WetnessEffects/PrecipitationOcclusion snapshot reads here).
 		g_frameInterior = Util::IsGameInterior();
+		if (g_frameInterior) {
+			if (auto* sky = RE::Sky::GetSingleton(); sky && sky->mode.get() == RE::Sky::Mode::kFull)  // engine-read: game thread ShadingFieldCapture
+				g_frameInterior = false;
+		}
 		g_frameRain = 0.0f;
 		g_frameWeatherWetness = 0.0f;
 		if (!g_frameInterior) {

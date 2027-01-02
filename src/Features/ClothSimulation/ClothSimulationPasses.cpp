@@ -31,7 +31,7 @@ namespace
 	constexpr std::uint32_t kInitialScratchParticles = 2048u;  // 2K particles
 	constexpr std::uint32_t kSimFrameStride = (static_cast<std::uint32_t>(sizeof(ClothSim::SimFrameCB)) + 255u) & ~255u;
 	constexpr std::uint32_t kLatchBytes = ClothSimulationPasses::kMaxSimulatedCloths * kSimFrameStride;
-	constexpr std::uint32_t kDebugReadbackRegions = 4u;
+	constexpr std::uint32_t kDebugReadbackRegions = 8u;
 	constexpr std::uint32_t kDebugMaxParticles = 16384u;
 	constexpr std::uint32_t kDebugReadbackBytes = kDebugMaxParticles * static_cast<std::uint32_t>(sizeof(ClothSim::SimParticleStateGPU));
 	constexpr std::size_t kBoneRingSize = 8u;
@@ -44,10 +44,16 @@ namespace
 		std::uint32_t count = 0;
 	};
 
-	struct ReadbackRegionState
+	struct ReadbackEntry
 	{
 		std::weak_ptr<ClothSim::DebugParticlesBox> target;
+		std::uint64_t byteOffset = 0;
 		std::uint32_t count = 0;
+	};
+
+	struct ReadbackRegionState
+	{
+		std::vector<ReadbackEntry> entries;
 		bool pending = false;
 	};
 
@@ -192,6 +198,25 @@ namespace
 		barrier.afterAccess = rhi::ResourceAccessType::UnorderedAccess;
 		barrier.beforeSync = rhi::ResourceSyncState::ComputeShading;
 		barrier.afterSync = rhi::ResourceSyncState::ComputeShading;
+		rhi::BarrierBatch batch{};
+		batch.buffers = rhi::Span<rhi::BufferBarrier>(&barrier, 1u);
+		a_commands.Barriers(batch);
+	}
+
+	void BufferCopyBarrier(
+		rhi::CommandList& a_commands,
+		rhi::ResourceHandle a_buffer,
+		rhi::ResourceSyncState a_beforeSync,
+		rhi::ResourceAccessType a_beforeAccess,
+		rhi::ResourceSyncState a_afterSync,
+		rhi::ResourceAccessType a_afterAccess)
+	{
+		rhi::BufferBarrier barrier{};
+		barrier.buffer = a_buffer;
+		barrier.beforeSync = a_beforeSync;
+		barrier.beforeAccess = a_beforeAccess;
+		barrier.afterSync = a_afterSync;
+		barrier.afterAccess = a_afterAccess;
 		rhi::BarrierBatch batch{};
 		batch.buffers = rhi::Span<rhi::BufferBarrier>(&barrier, 1u);
 		a_commands.Barriers(batch);
@@ -530,152 +555,174 @@ namespace
 					anyProxy = true;
 			}
 
-			if (!anySim)
-				return;
+			if (anySim) {
+				a_recording.UavBarrier();
 
-			a_recording.UavBarrier();
+				// 2. Optional multi-workgroup Point-Triangle Self-Collision (2 iterations)
+				if (anySelfColTri && a_frame.selfCollideTri && a_frame.selfCollideApply && runData->selfColScratch) {
+					const std::uint32_t scratchSrv = SrvIndexOrDummy(runData->selfColScratch, dummySrv);
+					const std::uint32_t scratchUav = UavIndexOf(runData->selfColScratch);
+					for (std::uint32_t iter = 0; iter < 2u; ++iter) {
+						bool dispatchedTri = false;
+						for (std::uint32_t i = 0; i < count; ++i) {
+							const auto& item = pkt.items[i];
+							if (item.pausedFrozen || item.resetSim || item.selfColMode != 2u || !item.topology || !item.particleStateBuffer)
+								continue;
+							const auto& topo = *item.topology;
+							if (topo.clothTriangleCount == 0u || !topo.clothTriangleBuffer || !topo.selfColDataBuffer)
+								continue;
+							const std::uint32_t groups = (topo.activeSimCount + 63u) / 64u;
+							const SelfColTriPushBlock push{
+								.clothFrame = ShaderBindings::ConstantsOf(*a_frame.latchRef, run, i * kSimFrameStride),
+								.particlesIn = SrvIndexOrDummy(item.particleStateBuffer, dummySrv),
+								.simRestParticles = SrvIndexOrDummy(topo.simRestBuffer, dummySrv),
+								.simTriangles = SrvIndexOrDummy(topo.clothTriangleBuffer, dummySrv),
+								.selfColData = SrvIndexOrDummy(topo.selfColDataBuffer, dummySrv),
+								.scratchOut = scratchUav,
+							};
+							a_frame.selfCollideTri->Dispatch(a_recording, ShaderBindings::Data(push), groups, 1u, 1u);
+							dispatchedTri = true;
+						}
+						if (!dispatchedTri)
+							break;
+						a_recording.UavBarrier();
 
-			// 2. Optional multi-workgroup Point-Triangle Self-Collision (2 iterations)
-			if (anySelfColTri && a_frame.selfCollideTri && a_frame.selfCollideApply && runData->selfColScratch) {
-				const std::uint32_t scratchSrv = SrvIndexOrDummy(runData->selfColScratch, dummySrv);
-				const std::uint32_t scratchUav = UavIndexOf(runData->selfColScratch);
-				for (std::uint32_t iter = 0; iter < 2u; ++iter) {
-					bool dispatchedTri = false;
-					for (std::uint32_t i = 0; i < count; ++i) {
-						const auto& item = pkt.items[i];
-						if (item.pausedFrozen || item.resetSim || item.selfColMode != 2u || !item.topology || !item.particleStateBuffer)
-							continue;
-						const auto& topo = *item.topology;
-						if (topo.clothTriangleCount == 0u || !topo.clothTriangleBuffer || !topo.selfColDataBuffer)
-							continue;
-						const std::uint32_t groups = (topo.activeSimCount + 63u) / 64u;
-						const SelfColTriPushBlock push{
-							.clothFrame = ShaderBindings::ConstantsOf(*a_frame.latchRef, run, i * kSimFrameStride),
-							.particlesIn = SrvIndexOrDummy(item.particleStateBuffer, dummySrv),
-							.simRestParticles = SrvIndexOrDummy(topo.simRestBuffer, dummySrv),
-							.simTriangles = SrvIndexOrDummy(topo.clothTriangleBuffer, dummySrv),
-							.selfColData = SrvIndexOrDummy(topo.selfColDataBuffer, dummySrv),
-							.scratchOut = scratchUav,
-						};
-						a_frame.selfCollideTri->Dispatch(a_recording, ShaderBindings::Data(push), groups, 1u, 1u);
-						dispatchedTri = true;
+						for (std::uint32_t i = 0; i < count; ++i) {
+							const auto& item = pkt.items[i];
+							if (item.pausedFrozen || item.resetSim || item.selfColMode != 2u || !item.topology || !item.particleStateBuffer)
+								continue;
+							const auto& topo = *item.topology;
+							if (topo.clothTriangleCount == 0u || !topo.clothTriangleBuffer || !topo.selfColDataBuffer)
+								continue;
+							const std::uint32_t groups = (topo.activeSimCount + 63u) / 64u;
+							const SelfColApplyPushBlock push{
+								.clothFrame = ShaderBindings::ConstantsOf(*a_frame.latchRef, run, i * kSimFrameStride),
+								.scratchIn = scratchSrv,
+								.particles = UavIndexOf(item.particleStateBuffer),
+							};
+							a_frame.selfCollideApply->Dispatch(a_recording, ShaderBindings::Data(push), groups, 1u, 1u);
+						}
+						a_recording.UavBarrier();
 					}
-					if (!dispatchedTri)
-						break;
-					a_recording.UavBarrier();
+				}
 
+				// 3. Optional smooth per-proxy-vertex normals & deformation quaternions
+				if (anyProxy && a_frame.proxyNormals) {
 					for (std::uint32_t i = 0; i < count; ++i) {
 						const auto& item = pkt.items[i];
-						if (item.pausedFrozen || item.resetSim || item.selfColMode != 2u || !item.topology || !item.particleStateBuffer)
+						if (item.pausedFrozen || !item.topology || !item.particleStateBuffer || !item.proxyFrameBuffer)
 							continue;
 						const auto& topo = *item.topology;
-						if (topo.clothTriangleCount == 0u || !topo.clothTriangleBuffer || !topo.selfColDataBuffer)
+						if (!topo.usedProxyMesh || !topo.proxyAdjTriBuffer)
 							continue;
 						const std::uint32_t groups = (topo.activeSimCount + 63u) / 64u;
-						const SelfColApplyPushBlock push{
+						const ProxyNormalsPushBlock push{
 							.clothFrame = ShaderBindings::ConstantsOf(*a_frame.latchRef, run, i * kSimFrameStride),
-							.scratchIn = scratchSrv,
-							.particles = UavIndexOf(item.particleStateBuffer),
+							.simRestParticles = SrvIndexOrDummy(topo.simRestBuffer, dummySrv),
+							.particles = SrvIndexOrDummy(item.particleStateBuffer, dummySrv),
+							.clothTriangles = SrvIndexOrDummy(topo.clothTriangleBuffer, dummySrv),
+							.proxyAdjTris = SrvIndexOrDummy(topo.proxyAdjTriBuffer, dummySrv),
+							.proxyFrames = UavIndexOf(item.proxyFrameBuffer),
 						};
-						a_frame.selfCollideApply->Dispatch(a_recording, ShaderBindings::Data(push), groups, 1u, 1u);
+						a_frame.proxyNormals->Dispatch(a_recording, ShaderBindings::Data(push), groups, 1u, 1u);
 					}
 					a_recording.UavBarrier();
 				}
-			}
 
-			// 3. Optional smooth per-proxy-vertex normals & deformation quaternions
-			if (anyProxy && a_frame.proxyNormals) {
+				// 4. FinalizeTBN into shared ClothOutputVertices arena (t16)
 				for (std::uint32_t i = 0; i < count; ++i) {
 					const auto& item = pkt.items[i];
-					if (item.pausedFrozen || !item.topology || !item.particleStateBuffer || !item.proxyFrameBuffer)
+					if (item.pausedFrozen || !item.topology || !item.particleStateBuffer)
 						continue;
-					const auto& topo = *item.topology;
-					if (!topo.usedProxyMesh || !topo.proxyAdjTriBuffer)
-						continue;
-					const std::uint32_t groups = (topo.activeSimCount + 63u) / 64u;
-					const ProxyNormalsPushBlock push{
-						.clothFrame = ShaderBindings::ConstantsOf(*a_frame.latchRef, run, i * kSimFrameStride),
-						.simRestParticles = SrvIndexOrDummy(topo.simRestBuffer, dummySrv),
-						.particles = SrvIndexOrDummy(item.particleStateBuffer, dummySrv),
-						.clothTriangles = SrvIndexOrDummy(topo.clothTriangleBuffer, dummySrv),
-						.proxyAdjTris = SrvIndexOrDummy(topo.proxyAdjTriBuffer, dummySrv),
-						.proxyFrames = UavIndexOf(item.proxyFrameBuffer),
-					};
-					a_frame.proxyNormals->Dispatch(a_recording, ShaderBindings::Data(push), groups, 1u, 1u);
-				}
-				a_recording.UavBarrier();
-			}
-
-			// 4. FinalizeTBN into shared ClothOutputVertices arena (t16)
-			for (std::uint32_t i = 0; i < count; ++i) {
-				const auto& item = pkt.items[i];
-				if (item.pausedFrozen || !item.topology || !item.particleStateBuffer)
-					continue;
-				const auto& topo = *item.topology;
-				const bool compact = item.frameData.Flags[3] != 0u;
-				const std::uint32_t vertCount = compact ? topo.activeRenderVertexCount : topo.renderVertexCount;
-				const std::uint32_t groups = (vertCount + 63u) / 64u;
-				if (groups == 0u)
-					continue;
-				const FinalizePushBlock push{
-					.clothFrame = ShaderBindings::ConstantsOf(*a_frame.latchRef, run, i * kSimFrameStride),
-					.renderRestVertices = SrvIndexOrDummy(topo.renderRestBuffer, dummySrv),
-					.particles = SrvIndexOrDummy(item.particleStateBuffer, dummySrv),
-					.clothTriangles = SrvIndexOrDummy(topo.clothTriangleBuffer, dummySrv),
-					.renderAdjTris = SrvIndexOrDummy(topo.renderAdjTriBuffer, dummySrv),
-					.curBones = bonesSrv,
-					.activeRenderIndices = SrvIndexOrDummy(topo.activeRenderIndexBuffer, dummySrv),
-					.simRestParticles = SrvIndexOrDummy(topo.simRestBuffer, dummySrv),
-					.proxyFrames = SrvIndexOrDummy(item.proxyFrameBuffer, dummySrv),
-					.outVertices = outUav,
-				};
-				a_frame.finalize->Dispatch(a_recording, ShaderBindings::Data(push), groups, 1u, 1u);
-			}
-
-			if (!a_frame.impl->loggedFirstDispatch.exchange(true, std::memory_order_relaxed)) {
-				const auto& firstItem = pkt.items[0];
-				const bool compact0 = firstItem.frameData.Flags[3] != 0u;
-				const std::uint32_t vc0 = firstItem.topology ? (compact0 ? firstItem.topology->activeRenderVertexCount : firstItem.topology->renderVertexCount) : 0u;
-				logger::info("[ClothSimulation] First GPU simulate dispatch executed ({} cloths, {} bone rows, selfColTri={}, proxy={}, outUav={}, item0: fused={}, simParticles={}, outOff={}, verts={}, compact={})",
-					count, pkt.bones.size(), anySelfColTri, anyProxy, outUav, firstItem.useFused, firstItem.topology ? firstItem.topology->activeSimCount : 0u, firstItem.frameData.OutputSlice[0], vc0, compact0);
-			}
-			for (std::uint32_t i = 0; i < count; ++i) {
-				const auto& item = pkt.items[i];
-				if (item.pausedFrozen || item.useFused || !item.topology)
-					continue;
-				if (!a_frame.impl->loggedFirstMultiDispatch.exchange(true, std::memory_order_relaxed)) {
 					const auto& topo = *item.topology;
 					const bool compact = item.frameData.Flags[3] != 0u;
-					const std::uint32_t vc = compact ? topo.activeRenderVertexCount : topo.renderVertexCount;
-					logger::info("[ClothSimulation] First multi-dispatch XPBD executed (simParticles={}, substeps={}, stretchBatches={}, bendBatches={}, proxy={}, resetSim={}, outOff={}, verts={}, compact={}, shadersOk={}/{}/{}/{})",
-						topo.activeSimCount, item.frameData.BatchCounts[3], topo.stretchBatches.size(), topo.bendBatches.size(),
-						topo.usedProxyMesh, item.resetSim, item.frameData.OutputSlice[0], vc, compact,
-						a_frame.skinTarget != nullptr, a_frame.predict != nullptr, a_frame.solveConstraints != nullptr, a_frame.collide != nullptr);
+					const std::uint32_t vertCount = compact ? topo.activeRenderVertexCount : topo.renderVertexCount;
+					const std::uint32_t groups = (vertCount + 63u) / 64u;
+					if (groups == 0u)
+						continue;
+					const FinalizePushBlock push{
+						.clothFrame = ShaderBindings::ConstantsOf(*a_frame.latchRef, run, i * kSimFrameStride),
+						.renderRestVertices = SrvIndexOrDummy(topo.renderRestBuffer, dummySrv),
+						.particles = SrvIndexOrDummy(item.particleStateBuffer, dummySrv),
+						.clothTriangles = SrvIndexOrDummy(topo.clothTriangleBuffer, dummySrv),
+						.renderAdjTris = SrvIndexOrDummy(topo.renderAdjTriBuffer, dummySrv),
+						.curBones = bonesSrv,
+						.activeRenderIndices = SrvIndexOrDummy(topo.activeRenderIndexBuffer, dummySrv),
+						.simRestParticles = SrvIndexOrDummy(topo.simRestBuffer, dummySrv),
+						.proxyFrames = SrvIndexOrDummy(item.proxyFrameBuffer, dummySrv),
+						.outVertices = outUav,
+					};
+					a_frame.finalize->Dispatch(a_recording, ShaderBindings::Data(push), groups, 1u, 1u);
 				}
-				break;
+
+				if (!a_frame.impl->loggedFirstDispatch.exchange(true, std::memory_order_relaxed)) {
+					const auto& firstItem = pkt.items[0];
+					const bool compact0 = firstItem.frameData.Flags[3] != 0u;
+					const std::uint32_t vc0 = firstItem.topology ? (compact0 ? firstItem.topology->activeRenderVertexCount : firstItem.topology->renderVertexCount) : 0u;
+					logger::info("[ClothSimulation] First GPU simulate dispatch executed ({} cloths, {} bone rows, selfColTri={}, proxy={}, outUav={}, item0: fused={}, simParticles={}, outOff={}, verts={}, compact={})",
+						count, pkt.bones.size(), anySelfColTri, anyProxy, outUav, firstItem.useFused, firstItem.topology ? firstItem.topology->activeSimCount : 0u, firstItem.frameData.OutputSlice[0], vc0, compact0);
+				}
+				for (std::uint32_t i = 0; i < count; ++i) {
+					const auto& item = pkt.items[i];
+					if (item.pausedFrozen || item.useFused || !item.topology)
+						continue;
+					if (!a_frame.impl->loggedFirstMultiDispatch.exchange(true, std::memory_order_relaxed)) {
+						const auto& topo = *item.topology;
+						const bool compact = item.frameData.Flags[3] != 0u;
+						const std::uint32_t vc = compact ? topo.activeRenderVertexCount : topo.renderVertexCount;
+						logger::info("[ClothSimulation] First multi-dispatch XPBD executed (simParticles={}, substeps={}, stretchBatches={}, bendBatches={}, proxy={}, resetSim={}, outOff={}, verts={}, compact={}, shadersOk={}/{}/{}/{})",
+							topo.activeSimCount, item.frameData.BatchCounts[3], topo.stretchBatches.size(), topo.bendBatches.size(),
+							topo.usedProxyMesh, item.resetSim, item.frameData.OutputSlice[0], vc, compact,
+							a_frame.skinTarget != nullptr, a_frame.predict != nullptr, a_frame.solveConstraints != nullptr, a_frame.collide != nullptr);
+					}
+					break;
+				}
 			}
 
 			// 5. Optional non-blocking async debug readback (for live 3D wireframe / tether overlay)
 			if (a_frame.debugReadback) {
 				const std::uint32_t region = a_frame.debugReadback->RegionOf(run);
 				if (region != org::RunReadback::kNoRegion && region < kDebugReadbackRegions) {
+					auto& commands = a_recording.Commands();
+					std::uint32_t totalParticles = 0u;
+					std::vector<ReadbackEntry> entries;
 					for (std::uint32_t i = 0; i < count; ++i) {
 						const auto& item = pkt.items[i];
-						if (!item.readbackDebug || !item.debugParticlesOut || !item.particleStateBuffer || !item.topology || item.debugReadbackSlot > 0u)
+						if (!item.readbackDebug || !item.debugParticlesOut || !item.particleStateBuffer || !item.topology)
 							continue;
-						const std::uint32_t pCount = std::min(item.topology->activeSimCount, kDebugMaxParticles);
-						if (pCount == 0u)
+						const std::uint32_t pCount = item.topology->activeSimCount;
+						if (pCount == 0u || totalParticles + pCount > kDebugMaxParticles)
 							continue;
+						const std::uint64_t byteOffset = std::uint64_t(totalParticles) * sizeof(ClothSim::SimParticleStateGPU);
+						const std::uint64_t byteSize = std::uint64_t(pCount) * sizeof(ClothSim::SimParticleStateGPU);
+						const rhi::ResourceHandle srcHandle = item.particleStateBuffer->GetAPIResource().GetHandle();
+						BufferCopyBarrier(
+							commands,
+							srcHandle,
+							rhi::ResourceSyncState::ComputeShading,
+							rhi::ResourceAccessType::UnorderedAccess | rhi::ResourceAccessType::ShaderResource,
+							rhi::ResourceSyncState::Copy,
+							rhi::ResourceAccessType::CopySource);
 						a_frame.debugReadback->RecordCopy(
-							a_recording.Commands(),
+							commands,
 							region,
+							byteOffset,
+							srcHandle,
 							0ull,
-							item.particleStateBuffer->GetAPIResource().GetHandle(),
-							0ull,
-							std::uint64_t(pCount) * sizeof(ClothSim::SimParticleStateGPU));
+							byteSize);
+						BufferCopyBarrier(
+							commands,
+							srcHandle,
+							rhi::ResourceSyncState::Copy,
+							rhi::ResourceAccessType::CopySource,
+							rhi::ResourceSyncState::ComputeShading,
+							rhi::ResourceAccessType::UnorderedAccess);
+						entries.push_back({ item.debugParticlesOut, byteOffset, pCount });
+						totalParticles += pCount;
+					}
+					if (!entries.empty()) {
 						std::scoped_lock lock(a_frame.impl->readbackMutex);
-						a_frame.impl->readbackRegions[region] = { item.debugParticlesOut, pCount, true };
-						break;
+						a_frame.impl->readbackRegions[region] = { std::move(entries), true };
 					}
 				}
 			}
@@ -814,16 +861,20 @@ void ClothSimulationPasses::CommitShadow(const org::RunRef& a_run, std::shared_p
 					done = std::exchange(impl->readbackRegions[region], {});
 				}
 			}
-			if (done.pending && done.count > 0u) {
-				if (auto box = done.target.lock()) {
-					impl->debugReadback->ReadRegion(region, [&](const std::byte* a_data) {
-						if (!a_data)
-							return;
-						std::scoped_lock lock(box->mutex);
-						box->particles.resize(done.count);
-						std::memcpy(box->particles.data(), a_data, done.count * sizeof(ClothSim::SimParticleStateGPU));
-					});
-				}
+			if (done.pending && !done.entries.empty()) {
+				impl->debugReadback->ReadRegion(region, [&](const std::byte* a_data) {
+					if (!a_data)
+						return;
+					for (const auto& entry : done.entries) {
+						if (entry.count == 0u)
+							continue;
+						if (auto box = entry.target.lock()) {
+							std::scoped_lock lock(box->mutex);
+							box->particles.resize(entry.count);
+							std::memcpy(box->particles.data(), a_data + entry.byteOffset, std::uint64_t(entry.count) * sizeof(ClothSim::SimParticleStateGPU));
+						}
+					}
+				});
 			}
 		}
 	}
