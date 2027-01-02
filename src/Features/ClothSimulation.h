@@ -23,6 +23,7 @@ namespace org
 namespace ClothSim
 {
 	struct DebugParticlesBox;
+	struct FramePacket;
 }
 
 namespace SceneRenderer::Api
@@ -246,12 +247,12 @@ public:
 	virtual void GameReset() override;
 
 	/** @brief Called on the game thread by the DCLF integration during ShadingFieldCapture. */
-	void CaptureForDclf(
+	std::shared_ptr<ClothSim::FramePacket> CaptureForDclf(
 		std::span<RE::BSGeometry* const> a_objectGeometry,
 		std::span<const uint32_t> a_changedObjects,
 		std::span<const uint32_t> a_freedObjects,
 		std::vector<SliceUpdate>& a_outSliceUpdates,
-		uint32_t a_sceneStep = 0);
+		bool& a_outClearAllSlices);
 
 	/** @brief Reloads Data/ClothSimulation JSON configs + masks and recooks active instances. */
 	void ReloadConfigsAndRecook();
@@ -297,6 +298,8 @@ private:
 	float simTime = 0.0f;
 	float prevSimTime = 0.0f;
 	bool simActiveThisFrame = false;
+	bool needsFullRescan = true;
+	bool pendingClearAllSlices = false;
 
 	// Debug controls & 3D overlay toggles
 	bool debugBypassSim = false;

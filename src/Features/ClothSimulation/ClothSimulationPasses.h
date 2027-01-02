@@ -3,6 +3,7 @@
 #include "Features/ClothSimulation/ClothTopology.h"
 #include "RenderGraph/Port.h"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -78,15 +79,28 @@ namespace ClothSim
 		uint32_t debugReadbackSlot = 0;
 	};
 
-	/** @brief Immutable per-frame packet passed from game-thread capture to the render graph pass. */
+	/** @brief Slice row update carried inside the frame packet so t24 and t16 come from the same FrameTicket. */
+	struct SliceRowUpdate
+	{
+		uint32_t rowIndex = 0;
+		std::array<float4, 3> rootToWorld{};
+		std::array<float4, 3> prevRootToWorld{};
+		uint32_t vertexOffset = 0;
+		uint32_t vertexCount = 0;
+		float blendScale = 0.0f;
+		float debugMode = 0.0f;
+	};
+
+	/** @brief Immutable per-frame packet passed from game-thread capture to the render graph via FrameTicket. */
 	struct FramePacket
 	{
 		uint64_t frameSerial = 0;
-		uint32_t sceneStep = 0;
 		uint64_t instanceSetGen = 0;
 		uint32_t requiredScratchParticles = 0;
+		bool clearAllSlices = false;
 		std::vector<float4> bones;
 		std::vector<DispatchItem> items;
+		std::vector<SliceRowUpdate> sliceUpdates;
 	};
 }
 
@@ -119,11 +133,8 @@ public:
 	std::shared_ptr<org::Buffer> CreateParticleStateBuffer(std::uint32_t a_activeSimCount) const;
 	std::shared_ptr<org::Buffer> CreateProxyFrameBuffer(std::uint32_t a_activeSimCount) const;
 
-	/** @brief Publishes the latest game-thread simulation packet for the upcoming render frame. */
-	void SubmitFramePacket(std::shared_ptr<const ClothSim::FramePacket> a_packet);
-
 	/** @brief Render thread: writes bones + per-instance SimFrameCB latch + reads completed debug readback for the shadow commit run. */
-	void CommitShadow(const org::RunRef& a_run, std::uint32_t a_sceneStep = 0);
+	void CommitShadow(const org::RunRef& a_run, std::shared_ptr<const ClothSim::FramePacket> a_packet);
 
 	/** @brief Creates the ORG compute pass scheduled in DCLF's `shadow` epoch. */
 	std::shared_ptr<org::RenderPass> MakeSimulatePass() const;

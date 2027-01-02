@@ -45,7 +45,8 @@ namespace SceneRenderer
 		Membranes,      // the shader effects' membrane geometry, the world's and first person's (Features/MenuViews/MenuScenesMembranes.cpp)
 		Precipitation,  // the rain and snow geometry (Features/Precipitation/PrecipitationNative.cpp)
 		TreeLodAtlas,   // the worldspace's tree LOD atlas, held (Features/TreeLod/TreeLodTables.cpp)
-		LocalMap,       // the local map another plugin asked for (Features/MenuViews/MenuScenesLocalMapRender.cpp)
+		LocalMap,         // the local map another plugin asked for (Features/MenuViews/MenuScenesLocalMapRender.cpp)
+		ClothSimulation,  // Cloth Simulation's per-ticket sim packet and slice updates (Features/DrawcallLimitFix/Integrations/ClothSimulation)
 		Count
 	};
 	inline constexpr std::size_t kTicketParts = static_cast<std::size_t>(TicketPart::Count);

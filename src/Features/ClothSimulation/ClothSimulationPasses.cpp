@@ -35,7 +35,6 @@ namespace
 	constexpr std::uint32_t kDebugMaxParticles = 16384u;
 	constexpr std::uint32_t kDebugReadbackBytes = kDebugMaxParticles * static_cast<std::uint32_t>(sizeof(ClothSim::SimParticleStateGPU));
 	constexpr std::size_t kBoneRingSize = 8u;
-	constexpr std::size_t kPendingPacketQueueCap = 8u;
 
 	struct RunPayload
 	{
@@ -221,10 +220,14 @@ struct ClothSimulationPasses::Impl
 	std::shared_ptr<org::RunReadback> debugReadback;
 	org::RunSlots<RunPayload> runs;
 	mutable std::atomic<bool> loggedFirstDispatch{ false };
+	mutable std::atomic<bool> loggedFirstMultiDispatch{ false };
+	std::uint64_t lastSubmittedSerial = 0;
+	std::uint32_t loggedRepeatSkips = 0;
 
 	mutable std::mutex readbackMutex;
 	mutable std::array<ReadbackRegionState, kDebugReadbackRegions> readbackRegions{};
 
+	// Host-visible ring matching in-flight GPU frames so CPU bone palette writes never race GPU reads.
 	mutable std::mutex bonesMutex;
 	mutable std::array<std::shared_ptr<org::Buffer>, kBoneRingSize> boneRing{};
 	mutable std::array<std::uint32_t, kBoneRingSize> boneRingCapacity{};
@@ -233,12 +236,6 @@ struct ClothSimulationPasses::Impl
 	mutable std::mutex scratchMutex;
 	mutable std::shared_ptr<org::Buffer> selfColScratchBuffer;
 	mutable std::uint32_t scratchParticleCapacity = 0;
-
-	mutable std::mutex packetMutex;
-	std::vector<std::shared_ptr<const ClothSim::FramePacket>> pendingPackets;
-	std::uint64_t lastCommittedSerial = 0;
-	std::uint32_t loggedMismatches = 0;
-	std::uint32_t loggedSkips = 0;
 
 	mutable std::mutex arenaMutex;
 	std::vector<FreeRange> freeList{ { 0u, ClothSimulationPasses::kArenaMaxVertices } };
@@ -264,53 +261,6 @@ struct ClothSimulationPasses::Impl
 			selfColScratchBuffer = MakeStructured(scratchParticleCapacity, sizeof(ClothSim::SelfColScratchGPU), true, rhi::HeapType::DeviceLocal, "ClothSimulation::SelfColScratch");
 		}
 		return selfColScratchBuffer;
-	}
-
-	std::shared_ptr<const ClothSim::FramePacket> TakePacketForStep(std::uint32_t a_sceneStep, bool& a_outFallback, bool& a_outHadQueue)
-	{
-		std::scoped_lock lock(packetMutex);
-		a_outFallback = false;
-		a_outHadQueue = !pendingPackets.empty();
-		if (pendingPackets.empty())
-			return nullptr;
-
-		std::shared_ptr<const ClothSim::FramePacket> chosen;
-		if (a_sceneStep != 0u) {
-			for (auto it = pendingPackets.begin(); it != pendingPackets.end(); ++it) {
-				if (*it && (*it)->sceneStep == a_sceneStep) {
-					chosen = *it;
-					break;
-				}
-			}
-			if (chosen) {
-				// Discard this step and anything older so stale packets never replay.
-				pendingPackets.erase(
-					std::remove_if(pendingPackets.begin(), pendingPackets.end(), [&](const auto& p) {
-						return !p || p->frameSerial <= chosen->frameSerial || p->sceneStep <= a_sceneStep;
-					}),
-					pendingPackets.end());
-			} else {
-				// Fallback to the newest unconsumed packet when exact sceneStep was skipped or evicted.
-				for (auto it = pendingPackets.rbegin(); it != pendingPackets.rend(); ++it) {
-					if (*it && (*it)->frameSerial > lastCommittedSerial) {
-						chosen = *it;
-						a_outFallback = true;
-						break;
-					}
-				}
-				if (chosen)
-					pendingPackets.clear();
-			}
-		} else {
-			chosen = pendingPackets.back();
-			pendingPackets.clear();
-		}
-
-		if (!chosen || chosen->frameSerial <= lastCommittedSerial)
-			return nullptr;
-
-		lastCommittedSerial = chosen->frameSerial;
-		return chosen;
 	}
 };
 
@@ -365,7 +315,8 @@ namespace
 
 		SimulateBindings Declare(org::PassBuilder& a_builder)
 		{
-			a_builder.PreferQueue(org::QueueKind::Compute);
+			// Keep on the graphics queue with shadows/depth/opaque/forward so the persistent
+			// cs.cloth.output-vertices arena is strictly ordered across frames in flight.
 			a_builder.KeepOrder();
 			SimulateBindings bindings{};
 			bindings.outputVertices = a_builder.UnorderedAccess(org::ResourceResolverAndRange(*impl->outputVertices->BufferVersions())).View();
@@ -663,6 +614,21 @@ namespace
 				logger::info("[ClothSimulation] First GPU simulate dispatch executed ({} cloths, {} bone rows, selfColTri={}, proxy={}, outUav={}, item0: fused={}, simParticles={}, outOff={}, verts={}, compact={})",
 					count, pkt.bones.size(), anySelfColTri, anyProxy, outUav, firstItem.useFused, firstItem.topology ? firstItem.topology->activeSimCount : 0u, firstItem.frameData.OutputSlice[0], vc0, compact0);
 			}
+			for (std::uint32_t i = 0; i < count; ++i) {
+				const auto& item = pkt.items[i];
+				if (item.pausedFrozen || item.useFused || !item.topology)
+					continue;
+				if (!a_frame.impl->loggedFirstMultiDispatch.exchange(true, std::memory_order_relaxed)) {
+					const auto& topo = *item.topology;
+					const bool compact = item.frameData.Flags[3] != 0u;
+					const std::uint32_t vc = compact ? topo.activeRenderVertexCount : topo.renderVertexCount;
+					logger::info("[ClothSimulation] First multi-dispatch XPBD executed (simParticles={}, substeps={}, stretchBatches={}, bendBatches={}, proxy={}, resetSim={}, outOff={}, verts={}, compact={}, shadersOk={}/{}/{}/{})",
+						topo.activeSimCount, item.frameData.BatchCounts[3], topo.stretchBatches.size(), topo.bendBatches.size(),
+						topo.usedProxyMesh, item.resetSim, item.frameData.OutputSlice[0], vc, compact,
+						a_frame.skinTarget != nullptr, a_frame.predict != nullptr, a_frame.solveConstraints != nullptr, a_frame.collide != nullptr);
+				}
+				break;
+			}
 
 			// 5. Optional non-blocking async debug readback (for live 3D wireframe / tether overlay)
 			if (a_frame.debugReadback) {
@@ -807,29 +773,7 @@ std::shared_ptr<org::Buffer> ClothSimulationPasses::CreateProxyFrameBuffer(std::
 	return MakeStructured(a_activeSimCount, sizeof(ClothSim::ProxyVertexFrameGPU), true, rhi::HeapType::DeviceLocal, "ClothSimulation::ProxyFrames");
 }
 
-void ClothSimulationPasses::SubmitFramePacket(std::shared_ptr<const ClothSim::FramePacket> a_packet)
-{
-	if (!impl)
-		return;
-	std::scoped_lock lock(impl->packetMutex);
-	if (!a_packet) {
-		impl->pendingPackets.clear();
-		return;
-	}
-	if (a_packet->sceneStep != 0u) {
-		for (auto& existing : impl->pendingPackets) {
-			if (existing && existing->sceneStep == a_packet->sceneStep) {
-				existing = std::move(a_packet);
-				return;
-			}
-		}
-	}
-	impl->pendingPackets.push_back(std::move(a_packet));
-	while (impl->pendingPackets.size() > kPendingPacketQueueCap)
-		impl->pendingPackets.erase(impl->pendingPackets.begin());
-}
-
-void ClothSimulationPasses::CommitShadow(const org::RunRef& a_run, std::uint32_t a_sceneStep)
+void ClothSimulationPasses::CommitShadow(const org::RunRef& a_run, std::shared_ptr<const ClothSim::FramePacket> a_packet)
 {
 	if (!impl)
 		return;
@@ -859,49 +803,51 @@ void ClothSimulationPasses::CommitShadow(const org::RunRef& a_run, std::uint32_t
 		}
 	}
 
-	bool fallback = false;
-	bool hadQueue = false;
-	const auto pkt = impl->TakePacketForStep(a_sceneStep, fallback, hadQueue);
-	if (!pkt || pkt->items.empty()) {
+	if (!a_packet || a_packet->items.empty()) {
 		// Prevent re-executing a stale RunPayload left on this run lease from an earlier frame.
 		impl->runs.DropRun(a_run);
-		if (hadQueue && impl->loggedSkips < 5u) {
-			++impl->loggedSkips;
-			logger::info("[ClothSimulation] Skipped duplicate/stale shadow commit for sceneStep={}", a_sceneStep);
+		if (!a_packet)
+			impl->lastSubmittedSerial = 0;
+		return;
+	}
+
+	// Repeated FrameTicket (e.g., presentation interpolation between game updates): keep the
+	// already-simulated output vertices rather than double-stepping XPBD physics on the same tick.
+	if (a_packet->frameSerial != 0u && a_packet->frameSerial == impl->lastSubmittedSerial) {
+		impl->runs.DropRun(a_run);
+		if (impl->loggedRepeatSkips < 5u) {
+			++impl->loggedRepeatSkips;
+			logger::info("[ClothSimulation] Reusing simulated output for repeated ticket serial={}", a_packet->frameSerial);
 		}
 		return;
 	}
-	if (fallback && impl->loggedMismatches < 10u) {
-		++impl->loggedMismatches;
-		logger::info("[ClothSimulation] Shadow commit sceneStep={} fell back to packet sceneStep={} (serial={})",
-			a_sceneStep, pkt->sceneStep, pkt->frameSerial);
-	}
+	impl->lastSubmittedSerial = a_packet->frameSerial;
 
 	std::shared_ptr<org::Buffer> curBones;
-	if (!pkt->bones.empty()) {
-		curBones = impl->AcquireBoneBuffer(static_cast<std::uint32_t>(pkt->bones.size()));
+	if (!a_packet->bones.empty()) {
+		curBones = impl->AcquireBoneBuffer(static_cast<std::uint32_t>(a_packet->bones.size()));
 		if (curBones && curBones->IsMaterialized()) {
 			auto resource = curBones->GetAPIResource();
 			void* mapped = nullptr;
 			resource.Map(&mapped);
 			if (mapped) {
-				const std::uint64_t bytes = std::uint64_t(pkt->bones.size()) * sizeof(float4);
-				std::memcpy(mapped, pkt->bones.data(), static_cast<std::size_t>(bytes));
+				const std::uint64_t bytes = std::uint64_t(a_packet->bones.size()) * sizeof(float4);
+				std::memcpy(mapped, a_packet->bones.data(), static_cast<std::size_t>(bytes));
 				resource.Unmap(0, bytes);
 			}
 		}
 	}
 
-	auto selfColScratch = impl->EnsureScratchCapacity(pkt->requiredScratchParticles);
+	auto selfColScratch = impl->EnsureScratchCapacity(a_packet->requiredScratchParticles);
 
-	const std::uint32_t count = std::min<std::uint32_t>(static_cast<std::uint32_t>(pkt->items.size()), kMaxSimulatedCloths);
+	const std::uint32_t count = std::min<std::uint32_t>(static_cast<std::uint32_t>(a_packet->items.size()), kMaxSimulatedCloths);
 	if (impl->frameLatch) {
 		for (std::uint32_t i = 0; i < count; ++i)
-			impl->frameLatch->WriteValue(a_run, i * kSimFrameStride, pkt->items[i].frameData);
+			impl->frameLatch->WriteValue(a_run, i * kSimFrameStride, a_packet->items[i].frameData);
 	}
 
 	auto payload = std::make_shared<RunPayload>();
-	payload->packet = pkt;
+	payload->packet = std::move(a_packet);
 	payload->curBones = std::move(curBones);
 	payload->selfColScratch = std::move(selfColScratch);
 	payload->count = count;

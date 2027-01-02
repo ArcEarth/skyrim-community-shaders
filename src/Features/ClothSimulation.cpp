@@ -497,10 +497,16 @@ void ClothSimulation::SyncLiveColliderRigParams(std::string_view a_rigName)
 
 void ClothSimulation::ClearInstances()
 {
+	if (!uniqueInstances.empty()) {
+		logger::info("[ClothSimulation] Clearing {} active cloth instance(s) (proxy={}, merge={})",
+			uniqueInstances.size(), settings.EnableProxyMesh, settings.MergeSplitEquipmentParts);
+	}
 	activeInstances.clear();
 	slotToGeometry.clear();
 	uniqueInstances.clear();
 	actorColliderRigs.clear();
+	needsFullRescan = true;
+	pendingClearAllSlices = true;
 	++instanceSetGen;
 	lastSimulatedCount = 0;
 	lastCapsuleCount = 0;
@@ -512,7 +518,6 @@ void ClothSimulation::ClearInstances()
 		std::scoped_lock lock(debugSnapshotMutex);
 		debugSnapshot.reset();
 	}
-	ClothSimulationPasses::Get().SubmitFramePacket(nullptr);
 }
 
 void ClothSimulation::RegisterOrTouchGeometry(RE::BSGeometry* a_geom, uint32_t a_slot)
@@ -857,14 +862,15 @@ void ClothSimulation::RegisterOrTouchGeometry(RE::BSGeometry* a_geom, uint32_t a
 		inst.arenaOffset, inst.topology->renderVertexCount);
 }
 
-void ClothSimulation::CaptureForDclf(
+std::shared_ptr<ClothSim::FramePacket> ClothSimulation::CaptureForDclf(
 	std::span<RE::BSGeometry* const> a_objectGeometry,
 	std::span<const uint32_t> a_changedObjects,
 	std::span<const uint32_t> a_freedObjects,
 	std::vector<SliceUpdate>& a_outSliceUpdates,
-	uint32_t a_sceneStep)
+	bool& a_outClearAllSlices)
 {
 	a_outSliceUpdates.clear();
+	a_outClearAllSlices = std::exchange(pendingClearAllSlices, false);
 	lastSimulatedCount = 0;
 	lastDispatchCount = 0;
 	lastCapsuleCount = 0;
@@ -885,8 +891,8 @@ void ClothSimulation::CaptureForDclf(
 			std::scoped_lock lock(debugSnapshotMutex);
 			debugSnapshot.reset();
 		}
-		ClothSimulationPasses::Get().SubmitFramePacket(nullptr);
-		return;
+		a_outClearAllSlices = true;
+		return nullptr;
 	}
 
 	// Track freed slots so stale slice rows are cleared immediately
@@ -911,8 +917,10 @@ void ClothSimulation::CaptureForDclf(
 		RegisterOrTouchGeometry(geom, slot);
 	}
 
-	// Refresh lastSeenTime for any still-bound active cloth slots and catch first-frame scene objects
-	if (activeInstances.empty() && !a_objectGeometry.empty() && a_changedObjects.empty()) {
+	// Full rescan after ClearInstances()/startup (even when a_changedObjects is non-empty) so
+	// unchanged cloth meshes re-register immediately and bind all merged sibling DCLF slots.
+	if ((needsFullRescan || activeInstances.empty()) && !a_objectGeometry.empty()) {
+		needsFullRescan = false;
 		for (uint32_t slot = 0; slot < static_cast<uint32_t>(a_objectGeometry.size()); ++slot) {
 			RE::BSGeometry* geom = a_objectGeometry[slot];
 			if (geom && geom->GetGeometryRuntimeData().skinInstance)
@@ -991,8 +999,7 @@ void ClothSimulation::CaptureForDclf(
 			std::scoped_lock lock(debugSnapshotMutex);
 			debugSnapshot.reset();
 		}
-		ClothSimulationPasses::Get().SubmitFramePacket(nullptr);
-		return;
+		return nullptr;
 	}
 
 	const float now = simTime;
@@ -1063,7 +1070,6 @@ void ClothSimulation::CaptureForDclf(
 
 	auto packet = std::make_shared<ClothSim::FramePacket>();
 	packet->frameSerial = packetSerial++;
-	packet->sceneStep = a_sceneStep;
 	packet->instanceSetGen = instanceSetGen;
 
 	std::unordered_map<const RE::NiNode*, ClothSim::ColliderRigState> frameActorColliders;
@@ -1246,7 +1252,7 @@ void ClothSimulation::CaptureForDclf(
 			const float distSq = dx * dx + dy * dy + dz * dz;
 			if (distSq > kTeleportResetDistSq) {
 				resetSim = true;
-				logger::info("[ClothSimulation] Teleport reset on '{}' (dist={:.1f}u, sceneStep={})", geom->name.c_str(), std::sqrt(distSq), a_sceneStep);
+				logger::info("[ClothSimulation] Teleport reset on '{}' (dist={:.1f}u, serial={})", geom->name.c_str(), std::sqrt(distSq), packet->frameSerial);
 			}
 		}
 		item.resetSim = resetSim;
@@ -1627,7 +1633,7 @@ void ClothSimulation::CaptureForDclf(
 		std::scoped_lock lock(debugSnapshotMutex);
 		debugSnapshot.reset();
 	}
-	ClothSimulationPasses::Get().SubmitFramePacket(packet->items.empty() ? nullptr : std::move(packet));
+	return packet->items.empty() ? nullptr : packet;
 }
 
 void ClothSimulation::LogPerformanceReport() const
