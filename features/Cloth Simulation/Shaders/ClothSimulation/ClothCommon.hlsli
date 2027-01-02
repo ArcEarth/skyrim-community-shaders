@@ -132,6 +132,15 @@ struct ClothSimFrameCB
 	uint4 OutputSlice;           // x = outputArenaVertexOffset, y = scratchVertexOffset, z = reserved, w = reserved
 };
 
+// Per-dispatch push constants for the multi-dispatch (>1024 particle) XPBD solver fallback.
+struct ClothSubstepCB
+{
+	uint BatchOffset;
+	uint BatchCount;
+	float BatchCompliance;
+	float SubstepAlpha;
+};
+
 float3x4 ClothLoadBoneMatrix(StructuredBuffer<float4> bones, uint boneBaseFloat4Offset, uint boneIdx, uint boneCount)
 {
 	uint safeIdx = min(boneIdx, max(boneCount, 1u) - 1u);

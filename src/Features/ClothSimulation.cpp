@@ -1138,12 +1138,7 @@ void ClothSimulation::CaptureForDclf(
 
 		const auto& topo = *inst.topology;
 		const uint32_t boneCount = topo.boneCount;
-		if (boneCount == 0 || topo.activeSimCount == 0 || topo.activeSimCount > kFusedMaxParticles) {
-			if (topo.activeSimCount > kFusedMaxParticles && !inst.loggedOverLimit) {
-				inst.loggedOverLimit = true;
-				logger::warn("[ClothSimulation] '{}' has {} active sim particles (exceeds fused LDS limit {}); enable Auto-Proxy Mesh to simulate it (falling back to vanilla skinning)",
-					geom->name.c_str(), topo.activeSimCount, kFusedMaxParticles);
-			}
+		if (boneCount == 0 || topo.activeSimCount == 0) {
 			inst.hasPrevFrame = false;
 			inst.fullFinalizeFrames = 4u;
 			clearInstanceSlices();
@@ -1566,10 +1561,18 @@ void ClothSimulation::CaptureForDclf(
 			a_outSliceUpdates.push_back({ mem.dclfSlot, row });
 		}
 
+		const bool canUseFused = !debugForceLegacySolver &&
+		                         topo.activeSimCount <= kFusedMaxParticles &&
+		                         topo.stretchConstraintBuffer != nullptr &&
+		                         topo.bendConstraintBuffer != nullptr &&
+		                         topo.stretchBatchBuffer != nullptr &&
+		                         topo.bendBatchBuffer != nullptr;
+		item.useFused = canUseFused;
 		lastTotalActiveParticles += topo.activeSimCount;
 		lastTotalConstraints += topo.stretchConstraintCount + topo.bendConstraintCount;
 		lastTotalFinalizeVerts += useCompact ? topo.activeRenderVertexCount : topo.renderVertexCount;
-		lastDispatchCount += 1u + (scMode == 2u ? 4u : 0u) + (topo.usedProxyMesh ? 1u : 0u) + 1u;
+		const uint32_t solverDispatches = canUseFused ? 1u : (1u + substeps * (2u + static_cast<uint32_t>(topo.stretchBatches.size()) + static_cast<uint32_t>(topo.bendBatches.size())));
+		lastDispatchCount += solverDispatches + (scMode == 2u ? 4u : 0u) + (topo.usedProxyMesh ? 1u : 0u) + 1u;
 
 		packet->items.push_back(std::move(item));
 		inst.simulatedThisFrame = true;
@@ -1625,7 +1628,7 @@ void ClothSimulation::CaptureForDclf(
 void ClothSimulation::LogPerformanceReport() const
 {
 	const float culledPct = lastRawCapsuleChecks > 0 ? (100.0f * static_cast<float>(lastRawCapsuleChecks - lastKeptCapsuleChecks) / static_cast<float>(lastRawCapsuleChecks)) : 0.0f;
-	logger::info("[ClothSimulation][Perf] ORG Fused LDS | Instances: {}/{} | Dispatches/frame: {} | Particles: {} | Constraints: {} | Finalize verts: {} | Capsules: {}/{} ({:.0f}% culled)",
+	logger::info("[ClothSimulation][Perf] ORG XPBD (Fused/Multi) | Instances: {}/{} | Dispatches/frame: {} | Particles: {} | Constraints: {} | Finalize verts: {} | Capsules: {}/{} ({:.0f}% culled)",
 		lastSimulatedCount, settings.MaxSimulatedInstances, lastDispatchCount,
 		lastTotalActiveParticles, lastTotalConstraints, lastTotalFinalizeVerts,
 		lastKeptCapsuleChecks, lastRawCapsuleChecks, culledPct);

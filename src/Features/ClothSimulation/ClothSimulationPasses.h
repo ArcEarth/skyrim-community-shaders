@@ -70,6 +70,7 @@ namespace ClothSim
 		std::shared_ptr<org::Buffer> proxyFrameBuffer;
 		std::shared_ptr<DebugParticlesBox> debugParticlesOut;
 		SimFrameCB frameData{};
+		bool useFused = true;
 		bool resetSim = false;
 		bool pausedFrozen = false;
 		uint32_t selfColMode = 0;

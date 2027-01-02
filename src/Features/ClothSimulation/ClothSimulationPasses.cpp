@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstring>
 #include <mutex>
 #include <utility>
@@ -49,6 +50,57 @@ namespace
 		std::uint32_t count = 0;
 		bool pending = false;
 	};
+
+	struct alignas(16) SubstepCB
+	{
+		std::uint32_t BatchOffset = 0;
+		std::uint32_t BatchCount = 0;
+		float BatchCompliance = 0.0f;
+		float SubstepAlpha = 0.0f;
+	};
+	static_assert(sizeof(SubstepCB) == 16);
+
+	struct SkinTargetPushBlock
+	{
+		ShaderBindings::Handle clothFrame;
+		ShaderBindings::Handle simRestParticles;
+		ShaderBindings::Handle curBones;
+		ShaderBindings::Handle particles;
+	};
+	static_assert(sizeof(SkinTargetPushBlock) == 16);
+
+	struct PredictPushBlock
+	{
+		ShaderBindings::Handle clothFrame;
+		ShaderBindings::Handle simRestParticles;
+		ShaderBindings::Handle particles;
+		std::uint32_t _pad0 = 0;
+		alignas(16) SubstepCB substep{};
+	};
+	static_assert(offsetof(PredictPushBlock, substep) == 16);
+	static_assert(sizeof(PredictPushBlock) == 32);
+
+	struct SolveConstraintsPushBlock
+	{
+		ShaderBindings::Handle clothFrame;
+		ShaderBindings::Handle constraints;
+		ShaderBindings::Handle particles;
+		std::uint32_t _pad0 = 0;
+		alignas(16) SubstepCB substep{};
+	};
+	static_assert(offsetof(SolveConstraintsPushBlock, substep) == 16);
+	static_assert(sizeof(SolveConstraintsPushBlock) == 32);
+
+	struct CollidePushBlock
+	{
+		ShaderBindings::Handle clothFrame;
+		ShaderBindings::Handle simRestParticles;
+		ShaderBindings::Handle layerConstraints;
+		ShaderBindings::Handle particles;
+		alignas(16) SubstepCB substep{};
+	};
+	static_assert(offsetof(CollidePushBlock, substep) == 16);
+	static_assert(sizeof(CollidePushBlock) == 32);
 
 	struct FusedPushBlock
 	{
@@ -153,6 +205,10 @@ namespace
 struct ClothSimulationPasses::Impl
 {
 	RenderGraph::Programs::Fixed<ComputeProgram> simulateFused;
+	RenderGraph::Programs::Fixed<ComputeProgram> skinTarget;
+	RenderGraph::Programs::Fixed<ComputeProgram> predict;
+	RenderGraph::Programs::Fixed<ComputeProgram> solveConstraints;
+	RenderGraph::Programs::Fixed<ComputeProgram> collide;
 	RenderGraph::Programs::Fixed<ComputeProgram> selfCollideTri;
 	RenderGraph::Programs::Fixed<ComputeProgram> selfCollideApply;
 	RenderGraph::Programs::Fixed<ComputeProgram> proxyNormals;
@@ -227,6 +283,10 @@ namespace
 		std::shared_ptr<org::RunReadback> debugReadback;
 		std::shared_ptr<org::Buffer> dummy;
 		std::shared_ptr<const ComputeProgram> simulateFused;
+		std::shared_ptr<const ComputeProgram> skinTarget;
+		std::shared_ptr<const ComputeProgram> predict;
+		std::shared_ptr<const ComputeProgram> solveConstraints;
+		std::shared_ptr<const ComputeProgram> collide;
 		std::shared_ptr<const ComputeProgram> selfCollideTri;
 		std::shared_ptr<const ComputeProgram> selfCollideApply;
 		std::shared_ptr<const ComputeProgram> proxyNormals;
@@ -239,6 +299,10 @@ namespace
 			       debugReadback == a_other.debugReadback &&
 			       dummy == a_other.dummy &&
 			       simulateFused == a_other.simulateFused &&
+			       skinTarget == a_other.skinTarget &&
+			       predict == a_other.predict &&
+			       solveConstraints == a_other.solveConstraints &&
+			       collide == a_other.collide &&
 			       selfCollideTri == a_other.selfCollideTri &&
 			       selfCollideApply == a_other.selfCollideApply &&
 			       proxyNormals == a_other.proxyNormals &&
@@ -266,6 +330,10 @@ namespace
 		void Revision(std::vector<std::uint64_t>& a_out) const
 		{
 			FrameAnchors::RevisionOf(a_out, impl->simulateFused.Get().get());
+			FrameAnchors::RevisionOf(a_out, impl->skinTarget.Get().get());
+			FrameAnchors::RevisionOf(a_out, impl->predict.Get().get());
+			FrameAnchors::RevisionOf(a_out, impl->solveConstraints.Get().get());
+			FrameAnchors::RevisionOf(a_out, impl->collide.Get().get());
 			FrameAnchors::RevisionOf(a_out, impl->selfCollideTri.Get().get());
 			FrameAnchors::RevisionOf(a_out, impl->selfCollideApply.Get().get());
 			FrameAnchors::RevisionOf(a_out, impl->proxyNormals.Get().get());
@@ -280,6 +348,10 @@ namespace
 			frame.debugReadback = impl->debugReadback;
 			frame.dummy = impl->dummyBuffer;
 			frame.simulateFused = impl->simulateFused.Get();
+			frame.skinTarget = impl->skinTarget.Get();
+			frame.predict = impl->predict.Get();
+			frame.solveConstraints = impl->solveConstraints.Get();
+			frame.collide = impl->collide.Get();
 			frame.selfCollideTri = impl->selfCollideTri.Get();
 			frame.selfCollideApply = impl->selfCollideApply.Get();
 			frame.proxyNormals = impl->proxyNormals.Get();
@@ -319,29 +391,117 @@ namespace
 			bool anySelfColTri = false;
 			bool anyProxy = false;
 
-			// 1. Fused LDS XPBD Solver (1 dispatch per cloth)
+			// 1. XPBD Solver: Fused LDS (<=1024 particles) or multi-dispatch fallback (>1024 particles)
 			for (std::uint32_t i = 0; i < count; ++i) {
 				const auto& item = pkt.items[i];
 				if (item.pausedFrozen || !item.topology || !item.particleStateBuffer)
 					continue;
 				const auto& topo = *item.topology;
-				if (!topo.simRestBuffer || !topo.stretchConstraintBuffer || !topo.bendConstraintBuffer || !topo.stretchBatchBuffer || !topo.bendBatchBuffer)
+				if (!topo.simRestBuffer)
 					continue;
 
-				const FusedPushBlock push{
-					.clothFrame = ShaderBindings::ConstantsOf(*a_frame.latchRef, run, i * kSimFrameStride),
-					.simRestParticles = SrvIndexOrDummy(topo.simRestBuffer, dummySrv),
-					.curBones = bonesSrv,
-					.stretchConstraints = SrvIndexOrDummy(topo.stretchConstraintBuffer, dummySrv),
-					.bendConstraints = SrvIndexOrDummy(topo.bendConstraintBuffer, dummySrv),
-					.stretchBatches = SrvIndexOrDummy(topo.stretchBatchBuffer, dummySrv),
-					.bendBatches = SrvIndexOrDummy(topo.bendBatchBuffer, dummySrv),
-					.layerConstraints = SrvIndexOrDummy(topo.signedLayerConstraintBuffer, dummySrv),
-					.simTriangles = SrvIndexOrDummy(topo.clothTriangleBuffer, dummySrv),
-					.selfColData = SrvIndexOrDummy(topo.selfColDataBuffer, dummySrv),
-					.particles = UavIndexOf(item.particleStateBuffer),
-				};
-				a_frame.simulateFused->Dispatch(a_recording, ShaderBindings::Data(push), 1u, 1u, 1u);
+				const auto clothFrameHandle = ShaderBindings::ConstantsOf(*a_frame.latchRef, run, i * kSimFrameStride);
+				const std::uint32_t simRestSrv = SrvIndexOrDummy(topo.simRestBuffer, dummySrv);
+				const std::uint32_t particlesUav = UavIndexOf(item.particleStateBuffer);
+
+				if (item.useFused) {
+					if (!topo.stretchConstraintBuffer || !topo.bendConstraintBuffer || !topo.stretchBatchBuffer || !topo.bendBatchBuffer)
+						continue;
+
+					const FusedPushBlock push{
+						.clothFrame = clothFrameHandle,
+						.simRestParticles = simRestSrv,
+						.curBones = bonesSrv,
+						.stretchConstraints = SrvIndexOrDummy(topo.stretchConstraintBuffer, dummySrv),
+						.bendConstraints = SrvIndexOrDummy(topo.bendConstraintBuffer, dummySrv),
+						.stretchBatches = SrvIndexOrDummy(topo.stretchBatchBuffer, dummySrv),
+						.bendBatches = SrvIndexOrDummy(topo.bendBatchBuffer, dummySrv),
+						.layerConstraints = SrvIndexOrDummy(topo.signedLayerConstraintBuffer, dummySrv),
+						.simTriangles = SrvIndexOrDummy(topo.clothTriangleBuffer, dummySrv),
+						.selfColData = SrvIndexOrDummy(topo.selfColDataBuffer, dummySrv),
+						.particles = particlesUav,
+					};
+					a_frame.simulateFused->Dispatch(a_recording, ShaderBindings::Data(push), 1u, 1u, 1u);
+				} else {
+					if (!a_frame.skinTarget || !a_frame.predict || !a_frame.solveConstraints || !a_frame.collide)
+						continue;
+					const std::uint32_t simGroups = (topo.activeSimCount + 63u) / 64u;
+					if (simGroups == 0u)
+						continue;
+
+					const SkinTargetPushBlock skinPush{
+						.clothFrame = clothFrameHandle,
+						.simRestParticles = simRestSrv,
+						.curBones = bonesSrv,
+						.particles = particlesUav,
+					};
+					a_frame.skinTarget->Dispatch(a_recording, ShaderBindings::Data(skinPush), simGroups, 1u, 1u);
+					a_recording.UavBarrier();
+
+					const bool debugBypassSim = item.frameData.Flags[1] != 0u;
+					if (!item.resetSim && !debugBypassSim && item.frameData.SolverParams0.y > 1e-6f) {
+						const std::uint32_t substeps = std::max(item.frameData.BatchCounts[3], 1u);
+						const float stretchComp = item.frameData.FusedParams.x;
+						const float bendComp = item.frameData.FusedParams.y;
+						const std::uint32_t stretchSrv = SrvIndexOrDummy(topo.stretchConstraintBuffer, dummySrv);
+						const std::uint32_t bendSrv = SrvIndexOrDummy(topo.bendConstraintBuffer, dummySrv);
+						const std::uint32_t layerSrv = SrvIndexOrDummy(topo.signedLayerConstraintBuffer, dummySrv);
+
+						for (std::uint32_t s = 0; s < substeps; ++s) {
+							const float alpha = static_cast<float>(s + 1u) / static_cast<float>(substeps);
+
+							const PredictPushBlock predictPush{
+								.clothFrame = clothFrameHandle,
+								.simRestParticles = simRestSrv,
+								.particles = particlesUav,
+								.substep = { 0u, 0u, 0.0f, alpha },
+							};
+							a_frame.predict->Dispatch(a_recording, ShaderBindings::Data(predictPush), simGroups, 1u, 1u);
+							a_recording.UavBarrier();
+
+							if (topo.stretchConstraintBuffer && !topo.stretchBatches.empty()) {
+								for (const auto& batch : topo.stretchBatches) {
+									if (batch.count == 0u)
+										continue;
+									const SolveConstraintsPushBlock solvePush{
+										.clothFrame = clothFrameHandle,
+										.constraints = stretchSrv,
+										.particles = particlesUav,
+										.substep = { batch.offset, batch.count, stretchComp, alpha },
+									};
+									a_frame.solveConstraints->Dispatch(a_recording, ShaderBindings::Data(solvePush), (batch.count + 63u) / 64u, 1u, 1u);
+									a_recording.UavBarrier();
+								}
+							}
+
+							if (topo.bendConstraintBuffer && !topo.bendBatches.empty()) {
+								for (const auto& batch : topo.bendBatches) {
+									if (batch.count == 0u)
+										continue;
+									const SolveConstraintsPushBlock solvePush{
+										.clothFrame = clothFrameHandle,
+										.constraints = bendSrv,
+										.particles = particlesUav,
+										.substep = { batch.offset, batch.count, bendComp, alpha },
+									};
+									a_frame.solveConstraints->Dispatch(a_recording, ShaderBindings::Data(solvePush), (batch.count + 63u) / 64u, 1u, 1u);
+									a_recording.UavBarrier();
+								}
+							}
+
+							const CollidePushBlock collidePush{
+								.clothFrame = clothFrameHandle,
+								.simRestParticles = simRestSrv,
+								.layerConstraints = layerSrv,
+								.particles = particlesUav,
+								.substep = { 0u, 0u, 0.0f, alpha },
+							};
+							a_frame.collide->Dispatch(a_recording, ShaderBindings::Data(collidePush), simGroups, 1u, 1u);
+							a_recording.UavBarrier();
+						}
+					}
+				}
+
 				anySim = true;
 				if (!item.resetSim && item.selfColMode == 2u)
 					anySelfColTri = true;
@@ -455,8 +615,8 @@ namespace
 				const auto& firstItem = pkt.items[0];
 				const bool compact0 = firstItem.frameData.Flags[3] != 0u;
 				const std::uint32_t vc0 = firstItem.topology ? (compact0 ? firstItem.topology->activeRenderVertexCount : firstItem.topology->renderVertexCount) : 0u;
-				logger::info("[ClothSimulation] First GPU simulate dispatch executed ({} cloths, {} bone rows, selfColTri={}, proxy={}, outUav={}, item0: outOff={}, verts={}, compact={})",
-					count, pkt.bones.size(), anySelfColTri, anyProxy, outUav, firstItem.frameData.OutputSlice[0], vc0, compact0);
+				logger::info("[ClothSimulation] First GPU simulate dispatch executed ({} cloths, {} bone rows, selfColTri={}, proxy={}, outUav={}, item0: fused={}, simParticles={}, outOff={}, verts={}, compact={})",
+					count, pkt.bones.size(), anySelfColTri, anyProxy, outUav, firstItem.useFused, firstItem.topology ? firstItem.topology->activeSimCount : 0u, firstItem.frameData.OutputSlice[0], vc0, compact0);
 			}
 
 			// 5. Optional non-blocking async debug readback (for live 3D wireframe / tether overlay)
@@ -502,6 +662,14 @@ void ClothSimulationPasses::Setup()
 
 	made->simulateFused = RenderGraph::Programs::Queue(kName,
 		ComputeProgram::Desc{ .source = "ClothSimulation/ClothSimulateFusedCS.hlsl", .constantWords = ShaderBindings::Words<FusedPushBlock>() });
+	made->skinTarget = RenderGraph::Programs::Queue(kName,
+		ComputeProgram::Desc{ .source = "ClothSimulation/ClothSkinTargetCS.hlsl", .constantWords = ShaderBindings::Words<SkinTargetPushBlock>() });
+	made->predict = RenderGraph::Programs::Queue(kName,
+		ComputeProgram::Desc{ .source = "ClothSimulation/ClothPredictCS.hlsl", .constantWords = ShaderBindings::Words<PredictPushBlock>() });
+	made->solveConstraints = RenderGraph::Programs::Queue(kName,
+		ComputeProgram::Desc{ .source = "ClothSimulation/ClothSolveConstraintsCS.hlsl", .constantWords = ShaderBindings::Words<SolveConstraintsPushBlock>() });
+	made->collide = RenderGraph::Programs::Queue(kName,
+		ComputeProgram::Desc{ .source = "ClothSimulation/ClothCollideCS.hlsl", .constantWords = ShaderBindings::Words<CollidePushBlock>() });
 	made->selfCollideTri = RenderGraph::Programs::Queue(kName,
 		ComputeProgram::Desc{ .source = "ClothSimulation/ClothSelfCollideTriCS.hlsl", .constantWords = ShaderBindings::Words<SelfColTriPushBlock>() });
 	made->selfCollideApply = RenderGraph::Programs::Queue(kName,
