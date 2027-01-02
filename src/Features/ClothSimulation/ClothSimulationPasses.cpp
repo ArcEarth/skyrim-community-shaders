@@ -454,7 +454,10 @@ namespace
 			// 1. XPBD Solver: Fused LDS (<=1024 particles) or interleaved multi-dispatch fallback (>1024 particles)
 			for (std::uint32_t i = 0; i < count; ++i) {
 				const auto& item = pkt.items[i];
-				if (item.pausedFrozen || !item.topology || !item.particleStateBuffer)
+				const bool needsGpuInit = item.gpuInitialized && !item.gpuInitialized->load(std::memory_order_acquire);
+				const bool pausedFrozen = item.pausedFrozen && !needsGpuInit;
+				const bool resetSim = item.resetSim || needsGpuInit;
+				if (pausedFrozen || !item.topology || !item.particleStateBuffer)
 					continue;
 				const auto& topo = *item.topology;
 				if (!topo.simRestBuffer)
@@ -490,7 +493,7 @@ namespace
 						continue;
 
 					const bool debugBypassSim = item.frameData.Flags[1] != 0u;
-					const bool runSubsteps = !item.resetSim && !debugBypassSim && item.frameData.SolverParams0.y > 1e-6f;
+					const bool runSubsteps = !resetSim && !debugBypassSim && item.frameData.SolverParams0.y > 1e-6f;
 					multiItems[multiCount++] = MultiDispatchItem{
 						.topo = &topo,
 						.clothFrameHandle = clothFrameHandle,
@@ -509,7 +512,7 @@ namespace
 				}
 
 				anySim = true;
-				if (!item.resetSim && item.selfColMode == 2u)
+				if (!resetSim && item.selfColMode == 2u)
 					anySelfColTri = true;
 				if (topo.usedProxyMesh && item.proxyFrameBuffer && topo.proxyAdjTriBuffer)
 					anyProxy = true;
@@ -638,7 +641,8 @@ namespace
 					const std::uint32_t scratchSrv = SrvIndexOrDummy(runData->selfColScratch, dummySrv);
 					const std::uint32_t scratchUav = UavIndexOf(runData->selfColScratch);
 					const auto runSelfColItem = [](const ClothSim::DispatchItem& a_item, std::uint32_t a_iter) -> bool {
-						if (a_item.pausedFrozen || a_item.resetSim || a_item.selfColMode != 2u || !a_item.topology || !a_item.particleStateBuffer)
+						const bool needsGpuInit = a_item.gpuInitialized && !a_item.gpuInitialized->load(std::memory_order_acquire);
+						if (needsGpuInit || a_item.pausedFrozen || a_item.resetSim || a_item.selfColMode != 2u || !a_item.topology || !a_item.particleStateBuffer)
 							return false;
 						const auto& topo = *a_item.topology;
 						if (topo.clothTriangleCount == 0u || !topo.clothTriangleBuffer || !topo.selfColDataBuffer)
@@ -691,7 +695,8 @@ namespace
 				if (anyProxy && a_frame.proxyNormals) {
 					for (std::uint32_t i = 0; i < count; ++i) {
 						const auto& item = pkt.items[i];
-						if (item.pausedFrozen || !item.topology || !item.particleStateBuffer || !item.proxyFrameBuffer)
+						const bool needsGpuInit = item.gpuInitialized && !item.gpuInitialized->load(std::memory_order_acquire);
+						if ((item.pausedFrozen && !needsGpuInit) || !item.topology || !item.particleStateBuffer || !item.proxyFrameBuffer)
 							continue;
 						const auto& topo = *item.topology;
 						if (!topo.usedProxyMesh || !topo.proxyAdjTriBuffer)
@@ -713,10 +718,11 @@ namespace
 				// 4. FinalizeTBN into shared ClothOutputVertices arena (t16)
 				for (std::uint32_t i = 0; i < count; ++i) {
 					const auto& item = pkt.items[i];
-					if (item.pausedFrozen || !item.topology || !item.particleStateBuffer)
+					const bool needsGpuInit = item.gpuInitialized && !item.gpuInitialized->load(std::memory_order_acquire);
+					if ((item.pausedFrozen && !needsGpuInit) || !item.topology || !item.particleStateBuffer)
 						continue;
 					const auto& topo = *item.topology;
-					const bool compact = item.frameData.Flags[3] != 0u;
+					const bool compact = (item.frameData.Flags[3] != 0u) && !needsGpuInit;
 					const std::uint32_t vertCount = compact ? topo.activeRenderVertexCount : topo.renderVertexCount;
 					const std::uint32_t groups = (vertCount + 63u) / 64u;
 					if (groups == 0u)
@@ -734,6 +740,8 @@ namespace
 						.outVertices = outUav,
 					};
 					a_frame.finalize->Dispatch(a_recording, ShaderBindings::Data(push), groups, 1u, 1u);
+					if (needsGpuInit)
+						item.gpuInitialized->store(true, std::memory_order_release);
 				}
 
 				if (!a_frame.impl->loggedFirstDispatch.exchange(true, std::memory_order_relaxed)) {
@@ -999,8 +1007,18 @@ void ClothSimulationPasses::CommitShadow(const org::RunRef& a_run, std::shared_p
 
 	const std::uint32_t count = std::min<std::uint32_t>(static_cast<std::uint32_t>(a_packet->items.size()), kMaxSimulatedCloths);
 	if (impl->frameLatch) {
-		for (std::uint32_t i = 0; i < count; ++i)
-			impl->frameLatch->WriteValue(a_run, i * kSimFrameStride, a_packet->items[i].frameData);
+		for (std::uint32_t i = 0; i < count; ++i) {
+			const auto& item = a_packet->items[i];
+			const bool needsGpuInit = item.gpuInitialized && !item.gpuInitialized->load(std::memory_order_acquire);
+			if (needsGpuInit) {
+				ClothSim::SimFrameCB initData = item.frameData;
+				initData.Flags[0] = 1u;
+				initData.Flags[3] = 0u;
+				impl->frameLatch->WriteValue(a_run, i * kSimFrameStride, initData);
+			} else {
+				impl->frameLatch->WriteValue(a_run, i * kSimFrameStride, item.frameData);
+			}
+		}
 	}
 
 	auto payload = std::make_shared<RunPayload>();

@@ -149,6 +149,7 @@ public:
 		ClothSim::ResolvedColliderRig resolvedColliders{};
 		std::shared_ptr<org::Buffer> particleStateBuffer;
 		std::shared_ptr<org::Buffer> proxyFrameBuffer;
+		std::shared_ptr<std::atomic<bool>> gpuInitialized = std::make_shared<std::atomic<bool>>(false);
 		uint32_t arenaOffset = UINT32_MAX;
 
 		RE::NiTransform prevRootWorld{};

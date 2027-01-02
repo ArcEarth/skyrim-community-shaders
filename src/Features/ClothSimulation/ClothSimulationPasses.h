@@ -4,6 +4,7 @@
 #include "RenderGraph/Port.h"
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -77,6 +78,7 @@ namespace ClothSim
 		std::shared_ptr<org::Buffer> particleStateBuffer;
 		std::shared_ptr<org::Buffer> proxyFrameBuffer;
 		std::shared_ptr<DebugParticlesBox> debugParticlesOut;
+		std::shared_ptr<std::atomic<bool>> gpuInitialized;
 		SimFrameCB frameData{};
 		bool useFused = true;
 		bool resetSim = false;

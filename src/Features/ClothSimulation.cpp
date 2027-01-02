@@ -811,6 +811,7 @@ void ClothSimulation::RegisterOrTouchGeometry(RE::BSGeometry* a_geom, uint32_t a
 	inst.config = std::move(resolvedCfg);
 	inst.particleStateBuffer = std::move(particleStateBuffer);
 	inst.proxyFrameBuffer = std::move(proxyFrameBuffer);
+	inst.gpuInitialized = std::make_shared<std::atomic<bool>>(false);
 	inst.arenaOffset = arenaOffset;
 	inst.lastSeenTime = now;
 
@@ -1244,10 +1245,12 @@ std::shared_ptr<ClothSim::FramePacket> ClothSimulation::CaptureForDclf(
 		item.particleStateBuffer = inst.particleStateBuffer;
 		item.proxyFrameBuffer = inst.proxyFrameBuffer;
 		item.debugParticlesOut = wantReadbackForInst ? inst.debugParticlesPtr : nullptr;
+		item.gpuInitialized = inst.gpuInitialized;
 		item.readbackDebug = wantReadbackForInst;
 
+		const bool gpuReady = inst.gpuInitialized && inst.gpuInitialized->load(std::memory_order_acquire);
 		const bool isPlayer = (findOwnerActor(geom) == RE::PlayerCharacter::GetSingleton());  // engine-read: game thread ShadingFieldCapture
-		if (frameDt <= 1e-6f && inst.hasPrevFrame && !debugResetRequested) {
+		if (frameDt <= 1e-6f && inst.hasPrevFrame && gpuReady && !debugResetRequested) {
 			if (overlayVisible) {
 				inst.debugColliders = getOrEvalActorColliders(geom, skin, inst.config.colliderRigName, rootWorld, invRootWorld, cameraDist, inst);
 				inst.debugCollisionMargin = settings.CollisionMargin;
@@ -1314,7 +1317,7 @@ std::shared_ptr<ClothSim::FramePacket> ClothSimulation::CaptureForDclf(
 		float4 curRootRows[3]{};
 		PackNiTransform3x4(rootWorld, curRootRows);
 
-		bool resetSim = !inst.hasPrevFrame || debugResetRequested;
+		bool resetSim = !inst.hasPrevFrame || !gpuReady || debugResetRequested;
 		if (!resetSim) {
 			const float dx = curRootRows[0].w - inst.curRootToWorld[0].w;
 			const float dy = curRootRows[1].w - inst.curRootToWorld[1].w;
@@ -1478,7 +1481,7 @@ std::shared_ptr<ClothSim::FramePacket> ClothSimulation::CaptureForDclf(
 
 		if (resetSim)
 			inst.fullFinalizeFrames = 4u;
-		const bool useCompact = topo.activeRenderIndexBuffer != nullptr && inst.fullFinalizeFrames == 0u;
+		const bool useCompact = gpuReady && topo.activeRenderIndexBuffer != nullptr && inst.fullFinalizeFrames == 0u;
 		if (inst.fullFinalizeFrames > 0u)
 			--inst.fullFinalizeFrames;
 		fd.Counts[0] = topo.activeSimCount;

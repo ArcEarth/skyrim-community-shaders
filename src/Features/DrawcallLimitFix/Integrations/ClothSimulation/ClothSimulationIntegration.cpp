@@ -243,7 +243,7 @@ namespace DCLF::Integrations::ClothSimulation
 			return std::exchange(CaptureState().capturedPacket, nullptr);
 		}
 
-		// Preserve clears (row zeroings / ClearInstances) from superseded tickets that were never rendered.
+		// Preserve clears (row zeroings / ClearInstances) and one-shot resets from superseded tickets that were never rendered.
 		std::shared_ptr<const void> FoldClothTicketParts(const std::shared_ptr<const void>& a_older, const std::shared_ptr<const void>& a_fresh)
 		{
 			const auto older = std::static_pointer_cast<const FramePacket>(a_older);
@@ -264,31 +264,58 @@ namespace DCLF::Integrations::ClothSimulation
 			if (fresh->clearAllSlices)
 				return fresh;
 
-			bool needMerge = older->clearAllSlices;
-			if (!needMerge) {
-				for (const auto& upd : older->sliceUpdates) {
-					if (upd.vertexCount == 0u || upd.blendScale <= 0.0001f) {
-						needMerge = true;
+			std::unordered_set<const org::Buffer*> resetBuffers;
+			for (const auto& item : older->items) {
+				if (item.resetSim && !item.pausedFrozen && item.particleStateBuffer)
+					resetBuffers.insert(item.particleStateBuffer.get());
+			}
+			bool needResetMerge = false;
+			if (!resetBuffers.empty()) {
+				for (const auto& item : fresh->items) {
+					if (item.particleStateBuffer && resetBuffers.contains(item.particleStateBuffer.get()) && (!item.resetSim || item.pausedFrozen)) {
+						needResetMerge = true;
 						break;
 					}
 				}
 			}
-			if (!needMerge)
+
+			bool needClearMerge = older->clearAllSlices;
+			if (!needClearMerge) {
+				for (const auto& upd : older->sliceUpdates) {
+					if (upd.vertexCount == 0u || upd.blendScale <= 0.0001f) {
+						needClearMerge = true;
+						break;
+					}
+				}
+			}
+			if (!needClearMerge && !needResetMerge)
 				return fresh;
 
 			auto merged = std::make_shared<FramePacket>(*fresh);
+			if (needResetMerge) {
+				for (auto& item : merged->items) {
+					if (item.particleStateBuffer && resetBuffers.contains(item.particleStateBuffer.get()) && (!item.resetSim || item.pausedFrozen)) {
+						item.resetSim = true;
+						item.pausedFrozen = false;
+						item.frameData.Flags[0] = 1u;
+						item.frameData.Flags[3] = 0u;
+					}
+				}
+			}
 			if (older->clearAllSlices) {
 				merged->clearAllSlices = true;
 				return merged;
 			}
 
-			std::unordered_set<std::uint32_t> freshRows;
-			freshRows.reserve(merged->sliceUpdates.size());
-			for (const auto& upd : merged->sliceUpdates)
-				freshRows.insert(upd.rowIndex);
-			for (const auto& upd : older->sliceUpdates) {
-				if ((upd.vertexCount == 0u || upd.blendScale <= 0.0001f) && !freshRows.contains(upd.rowIndex))
-					merged->sliceUpdates.push_back(upd);
+			if (needClearMerge) {
+				std::unordered_set<std::uint32_t> freshRows;
+				freshRows.reserve(merged->sliceUpdates.size());
+				for (const auto& upd : merged->sliceUpdates)
+					freshRows.insert(upd.rowIndex);
+				for (const auto& upd : older->sliceUpdates) {
+					if ((upd.vertexCount == 0u || upd.blendScale <= 0.0001f) && !freshRows.contains(upd.rowIndex))
+						merged->sliceUpdates.push_back(upd);
+				}
 			}
 			return merged;
 		}
