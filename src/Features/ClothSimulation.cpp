@@ -1189,6 +1189,7 @@ std::shared_ptr<ClothSim::FramePacket> ClothSimulation::CaptureForDclf(
 		item.readbackDebug = readbackWanted && (debugSlotAssigned == 0u);
 		item.debugReadbackSlot = item.readbackDebug ? debugSlotAssigned++ : 1u;
 
+		const bool isPlayer = (findOwnerActor(geom) == RE::PlayerCharacter::GetSingleton());  // engine-read: game thread ShadingFieldCapture
 		if (frameDt <= 1e-6f && inst.hasPrevFrame && !debugResetRequested) {
 			if (overlayVisible) {
 				inst.debugColliders = getOrEvalActorColliders(geom, skin, inst.config.colliderRigName, rootWorld, invRootWorld, cameraDist, inst);
@@ -1206,7 +1207,9 @@ std::shared_ptr<ClothSim::FramePacket> ClothSimulation::CaptureForDclf(
 				row.VertexOffset = inst.arenaOffset + mem.vertexOffset;
 				row.VertexCount = mem.vertexCount;
 				row.BlendScale = inst.currentBlendScale;
-				a_outSliceUpdates.push_back({ mem.dclfSlot, row });
+				row.InterpAlpha = 1.0f;
+				row.PrevInterpAlpha = 0.0f;
+				a_outSliceUpdates.push_back({ mem.dclfSlot, row, isPlayer });
 			}
 			inst.simulatedThisFrame = true;
 			++lastSimulatedCount;
@@ -1521,7 +1524,7 @@ std::shared_ptr<ClothSim::FramePacket> ClothSimulation::CaptureForDclf(
 		float scFric = mat.selfCollisionFriction;
 		float scStiff = mat.selfCollisionStiffness;
 		if (settings.EnableSelfCollision && !debugBypassSim) {
-			const bool allowActor = !settings.SelfCollisionPlayerOnly || (findOwnerActor(geom) == RE::PlayerCharacter::GetSingleton());  // engine-read: game thread ShadingFieldCapture
+			const bool allowActor = !settings.SelfCollisionPlayerOnly || isPlayer;
 			if (allowActor) {
 				if (settings.OverrideMaterialPresets) {
 					scMode = static_cast<uint32_t>(std::clamp(settings.SelfCollisionOverrideMode, 0, 2));
@@ -1568,8 +1571,9 @@ std::shared_ptr<ClothSim::FramePacket> ClothSimulation::CaptureForDclf(
 			row.VertexOffset = inst.arenaOffset + mem.vertexOffset;
 			row.VertexCount = mem.vertexCount;
 			row.BlendScale = inst.currentBlendScale;
-			row.DebugMode = 0.0f;
-			a_outSliceUpdates.push_back({ mem.dclfSlot, row });
+			row.InterpAlpha = 1.0f;
+			row.PrevInterpAlpha = 0.0f;
+			a_outSliceUpdates.push_back({ mem.dclfSlot, row, isPlayer });
 		}
 
 		const bool canUseFused = !debugForceLegacySolver &&

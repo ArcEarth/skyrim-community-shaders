@@ -88,7 +88,9 @@ namespace ClothSim
 		uint32_t vertexOffset = 0;
 		uint32_t vertexCount = 0;
 		float blendScale = 0.0f;
-		float debugMode = 0.0f;
+		float interpAlpha = 1.0f;
+		float prevInterpAlpha = 0.0f;
+		bool isPlayer = false;
 	};
 
 	/** @brief Immutable per-frame packet passed from game-thread capture to the render graph via FrameTicket. */
@@ -98,6 +100,8 @@ namespace ClothSim
 		uint64_t instanceSetGen = 0;
 		uint32_t requiredScratchParticles = 0;
 		bool clearAllSlices = false;
+		double sampleTime = 0.0;
+		double prevSampleTime = 0.0;
 		std::vector<float4> bones;
 		std::vector<DispatchItem> items;
 		std::vector<SliceRowUpdate> sliceUpdates;

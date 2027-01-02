@@ -89,7 +89,7 @@ public:
 		float Friction = 0.25f;
 	};
 
-	/** @brief Mirrors ClothSim::ClothSliceRow in ClothVS.hlsli (112 bytes, t67 FrameRowSet). */
+	/** @brief Mirrors ClothSim::ClothSliceRow in ClothVS.hlsli (128 bytes, t24 FrameRowSet). */
 	struct alignas(16) SliceRow
 	{
 		float4 RootToWorld[3]{};
@@ -97,9 +97,13 @@ public:
 		uint32_t VertexOffset = 0;
 		uint32_t VertexCount = 0;
 		float BlendScale = 0.0f;
-		float DebugMode = 0.0f;
+		float InterpAlpha = 1.0f;
+		float PrevInterpAlpha = 0.0f;
+		uint32_t Pad0 = 0;
+		uint32_t Pad1 = 0;
+		uint32_t Pad2 = 0;
 	};
-	static_assert(sizeof(SliceRow) == 112);
+	static_assert(sizeof(SliceRow) == 128);
 	static_assert(sizeof(SliceRow) % 16 == 0);
 
 	struct TopologyCacheKey
@@ -207,6 +211,7 @@ public:
 	{
 		uint32_t slot = 0;
 		SliceRow row{};
+		bool isPlayer = false;
 	};
 
 	Settings settings;

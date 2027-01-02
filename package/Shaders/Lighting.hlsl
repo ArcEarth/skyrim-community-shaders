@@ -435,8 +435,8 @@ VS_OUTPUT DCLFShade(VS_INPUT input)
 		clothVert = ClothSim::FetchVertex(clothSlice, DCLFVertexIndex);
 		clothBlend = saturate(clothVert.PosLocal.w * clothSlice.BlendScale);
 		if (clothBlend > 0.0) {
-			precise float3 clothWorldPos = ClothSim::TransformLocalToCameraWS(clothSlice.RootToWorld, clothVert.PosLocal.xyz, BonesPivot);
-			precise float3 clothPrevWorldPos = ClothSim::TransformLocalToCameraWS(clothSlice.PrevRootToWorld, clothVert.PrevPosLocal.xyz, PreviousBonesPivot);
+			precise float3 clothWorldPos = ClothSim::EvalWorldPos(clothSlice, clothVert, BonesPivot, clothSlice.InterpAlpha);
+			precise float3 clothPrevWorldPos = ClothSim::EvalWorldPos(clothSlice, clothVert, PreviousBonesPivot, clothSlice.PrevInterpAlpha);
 			worldPosition.xyz = clothBlend >= 0.9999 ? clothWorldPos : worldPosition.xyz + (clothWorldPos - worldPosition.xyz) * clothBlend;
 			previousWorldPosition.xyz = clothBlend >= 0.9999 ? clothPrevWorldPos : previousWorldPosition.xyz + (clothPrevWorldPos - previousWorldPosition.xyz) * clothBlend;
 		}

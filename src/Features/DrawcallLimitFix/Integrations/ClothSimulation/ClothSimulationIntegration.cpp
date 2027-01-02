@@ -23,13 +23,17 @@
 #include "SceneRenderer/Gpu/FrameValues.h"
 #include "SceneRenderer/Render/FrameDriver.h"
 #include "SceneRenderer/Runtime/KeptState.h"
+#include "Snapshot/FrameCamera.h"
 #include "Snapshot/Holders.h"
+#include "Snapshot/PresentationClock.h"
+#include "Snapshot/Publication.h"
 
 #include <OpenRenderGraph/Host/HostAccess.h>
 #include <Render/Runtime/NullViews.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -63,6 +67,7 @@ namespace DCLF::Integrations::ClothSimulation
 			std::vector<std::uint32_t> slotToRow;
 			std::vector<std::uint32_t> freeRows;
 			std::uint32_t nextRow = 1u;  // row 0 = inactive (all zeros)
+			double prevSampleTime = 0.0;
 			std::shared_ptr<const FramePacket> capturedPacket;
 		};
 
@@ -85,7 +90,7 @@ namespace DCLF::Integrations::ClothSimulation
 			a_capture.Put(a_slot, std::span(&encoded, 1));
 		}
 
-		SliceRowUpdate PackSliceUpdate(std::uint32_t a_rowIndex, const SliceRow& a_row)
+		SliceRowUpdate PackSliceUpdate(std::uint32_t a_rowIndex, const SliceRow& a_row, bool a_isPlayer = false)
 		{
 			SliceRowUpdate out{};
 			out.rowIndex = a_rowIndex;
@@ -94,7 +99,9 @@ namespace DCLF::Integrations::ClothSimulation
 			out.vertexOffset = a_row.VertexOffset;
 			out.vertexCount = a_row.VertexCount;
 			out.blendScale = a_row.BlendScale;
-			out.debugMode = a_row.DebugMode;
+			out.interpAlpha = a_row.InterpAlpha;
+			out.prevInterpAlpha = a_row.PrevInterpAlpha;
+			out.isPlayer = a_isPlayer;
 			return out;
 		}
 
@@ -106,9 +113,32 @@ namespace DCLF::Integrations::ClothSimulation
 			out.VertexOffset = a_in.vertexOffset;
 			out.VertexCount = a_in.vertexCount;
 			out.BlendScale = a_in.blendScale;
-			out.DebugMode = a_in.debugMode;
+			out.InterpAlpha = a_in.interpAlpha;
+			out.PrevInterpAlpha = a_in.prevInterpAlpha;
 			return out;
 		}
+
+		// Matches src/SceneRenderer/Gpu/Blend/Reference.cpp TurnMatrix.
+		void TurnRootMatrix(float a_cos, float a_sin, float a_px, float a_py, std::array<float4, 3>& a_m)
+		{
+			a_m[0].w -= a_px;
+			a_m[1].w -= a_py;
+			float* r0 = &a_m[0].x;
+			float* r1 = &a_m[1].x;
+			for (int k = 0; k < 4; ++k) {
+				const float x = r0[k];
+				const float y = r1[k];
+				r0[k] = a_cos * x + a_sin * y;
+				r1[k] = a_cos * y - a_sin * x;
+			}
+			a_m[0].w += a_px;
+			a_m[1].w += a_py;
+		}
+
+		// Render-thread only state for KickRows' PrevInterpAlpha continuity across repeated tickets.
+		std::uint64_t g_lastKickedSerial = 0;
+		float g_lastKickedAlpha = 1.0f;
+		std::uint64_t g_lastPresentEpoch = 0;
 
 		std::atomic<bool> g_loggedFirstBind{ false };
 		std::atomic<bool> g_loggedFirstSample{ false };
@@ -180,7 +210,7 @@ namespace DCLF::Integrations::ClothSimulation
 				// Always submit the active row index so a ShadingRow resample (which zeros clothSlice)
 				// never disconnects the mesh from its live ClothSliceRow.
 				PutSlotField(a_capture, upd.slot, assigned);
-				sliceUpdates.push_back(PackSliceUpdate(assigned, upd.row));
+				sliceUpdates.push_back(PackSliceUpdate(assigned, upd.row, upd.isPlayer));
 
 				if (!g_loggedFirstBind.exchange(true, std::memory_order_relaxed)) {
 					logger::info("[ClothSimulation] Bound DCLF slot {} -> cloth-slices row {} (voff={}, vcnt={}, blend={:.2f})",
@@ -191,13 +221,21 @@ namespace DCLF::Integrations::ClothSimulation
 			const std::uint32_t newDemand = std::max({ g_rowDemand.load(std::memory_order_relaxed), state.nextRow, 1u });
 			g_rowDemand.store(newDemand, std::memory_order_release);
 
+			double sampleTime = 0.0;
+			if (const auto& building = Snapshot::Building())
+				sampleTime = Snapshot::PresentationClock::MainTime(*building);
+
 			if (!packet && (clearAll || !sliceUpdates.empty()))
 				packet = std::make_shared<FramePacket>();
 			if (packet) {
 				packet->clearAllSlices = clearAll;
+				packet->sampleTime = sampleTime;
+				packet->prevSampleTime = state.prevSampleTime;
 				packet->sliceUpdates = std::move(sliceUpdates);
 				state.capturedPacket = std::move(packet);
 			}
+			if (sampleTime > 0.0)
+				state.prevSampleTime = sampleTime;
 		}
 
 		std::shared_ptr<const void> TakeClothTicketPart()
@@ -267,8 +305,48 @@ namespace DCLF::Integrations::ClothSimulation
 			if (pkt) {
 				for (const auto& upd : pkt->sliceUpdates)
 					count = std::max(count, upd.rowIndex + 1u);
-				if (pkt->clearAllSlices || !pkt->sliceUpdates.empty())
-					return { std::make_shared<const RowTableInput>(RowTableInput{ pkt->sliceUpdates, count, pkt->clearAllSlices }) };
+				if (pkt->clearAllSlices || !pkt->sliceUpdates.empty()) {
+					float alpha = 1.0f;
+					float prevAlpha = 0.0f;
+					bool applyTurn = false;
+					float turnCos = 1.0f;
+					float turnSin = 0.0f;
+					float turnPx = 0.0f;
+					float turnPy = 0.0f;
+
+					if (Snapshot::PresentationClock::Available()) {
+						const auto& present = Snapshot::PresentationClock::Current();
+						if (present.active && pkt->sampleTime > pkt->prevSampleTime && pkt->prevSampleTime > 0.0) {
+							alpha = present.Alpha(Snapshot::PresentationClock::Clock::Main, pkt->prevSampleTime, pkt->sampleTime);
+							prevAlpha = (pkt->frameSerial != 0u && pkt->frameSerial == g_lastKickedSerial && present.epoch == g_lastPresentEpoch) ? g_lastKickedAlpha : 0.0f;
+						}
+						g_lastKickedSerial = pkt->frameSerial;
+						g_lastKickedAlpha = alpha;
+						g_lastPresentEpoch = present.epoch;
+
+						const auto& bodyTurn = Snapshot::FrameCamera::PlayerBodyTurn();
+						if (bodyTurn.valid && bodyTurn.yaw != 0.0f) {
+							applyTurn = true;
+							turnCos = std::cos(bodyTurn.yaw);
+							turnSin = std::sin(bodyTurn.yaw);
+							turnPx = bodyTurn.pivot.x;
+							turnPy = bodyTurn.pivot.y;
+						}
+					}
+
+					auto updates = pkt->sliceUpdates;
+					for (auto& upd : updates) {
+						if (upd.blendScale > 0.0001f && upd.vertexCount > 0u) {
+							upd.interpAlpha = alpha;
+							upd.prevInterpAlpha = prevAlpha;
+							if (applyTurn && upd.isPlayer) {
+								TurnRootMatrix(turnCos, turnSin, turnPx, turnPy, upd.rootToWorld);
+								TurnRootMatrix(turnCos, turnSin, turnPx, turnPy, upd.prevRootToWorld);
+							}
+						}
+					}
+					return { std::make_shared<const RowTableInput>(RowTableInput{ std::move(updates), count, pkt->clearAllSlices }) };
+				}
 			}
 			if (!g_idleTable || g_idleTable->count != count)
 				g_idleTable = std::make_shared<const RowTableInput>(RowTableInput{ {}, count, false });

@@ -17,7 +17,11 @@ namespace ClothSim
 		uint VertexOffset;
 		uint VertexCount;
 		float BlendScale;
-		float DebugMode;
+		float InterpAlpha;
+		float PrevInterpAlpha;
+		uint Pad0;
+		uint Pad1;
+		uint Pad2;
 	};
 
 #if defined(DCLF_BINDLESS) && !defined(LIGHTING_ORG)
@@ -49,6 +53,15 @@ namespace ClothSim
 		mat[1].w -= a_pivot.y;
 		mat[2].w -= a_pivot.z;
 		return mul(mat, float4(a_posLocal, 1.0));
+	}
+
+	precise float3 EvalWorldPos(ClothSliceRow a_slice, ClothOutputVertex a_vert, float3 a_pivot, float a_alpha)
+	{
+		precise float3 curPos = TransformLocalToCameraWS(a_slice.RootToWorld, a_vert.PosLocal.xyz, a_pivot);
+		if (a_alpha >= 0.9999)
+			return curPos;
+		precise float3 prevPos = TransformLocalToCameraWS(a_slice.PrevRootToWorld, a_vert.PrevPosLocal.xyz, a_pivot);
+		return prevPos + (curPos - prevPos) * a_alpha;
 	}
 
 	float3x3 GetRootRotationMatrix(ClothSliceRow a_slice)
