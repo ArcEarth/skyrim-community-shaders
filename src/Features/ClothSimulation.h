@@ -152,6 +152,8 @@ public:
 		bool hasPrevFrame = false;
 		bool simulatedThisFrame = false;
 		bool boundPadded = false;
+		uint32_t fullFinalizeFrames = 4u;  // Run non-compact FinalizeCS for first few frames to clear reused arena slice
+		bool loggedOverLimit = false;
 		float lastSeenTime = 0.0f;
 		float lastCameraDist = 0.0f;
 		float currentBlendScale = 1.0f;

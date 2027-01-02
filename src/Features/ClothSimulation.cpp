@@ -1118,17 +1118,37 @@ void ClothSimulation::CaptureForDclf(
 		inst.simulatedThisFrame = false;
 		inst.lastCameraDist = cameraDist;
 
+		auto clearInstanceSlices = [&]() {
+			for (const auto& mem : inst.members) {
+				if (mem.dclfSlot != UINT32_MAX)
+					a_outSliceUpdates.push_back({ mem.dclfSlot, SliceRow{} });
+			}
+		};
+
 		auto* geom = !inst.members.empty() ? inst.members.front().geometry.get() : nullptr;
-		if (!geom || !geom->parent || !inst.topology || !inst.particleStateBuffer || inst.arenaOffset == UINT32_MAX)
+		if (!geom || !geom->parent || !inst.topology || !inst.particleStateBuffer || inst.arenaOffset == UINT32_MAX) {
+			clearInstanceSlices();
 			continue;
+		}
 		auto* skin = geom->GetGeometryRuntimeData().skinInstance.get();
-		if (!skin || !skin->skinData || !skin->bones)
+		if (!skin || !skin->skinData || !skin->bones) {
+			clearInstanceSlices();
 			continue;
+		}
 
 		const auto& topo = *inst.topology;
 		const uint32_t boneCount = topo.boneCount;
-		if (boneCount == 0 || topo.activeSimCount == 0 || topo.activeSimCount > kFusedMaxParticles)
+		if (boneCount == 0 || topo.activeSimCount == 0 || topo.activeSimCount > kFusedMaxParticles) {
+			if (topo.activeSimCount > kFusedMaxParticles && !inst.loggedOverLimit) {
+				inst.loggedOverLimit = true;
+				logger::warn("[ClothSimulation] '{}' has {} active sim particles (exceeds fused LDS limit {}); enable Auto-Proxy Mesh to simulate it (falling back to vanilla skinning)",
+					geom->name.c_str(), topo.activeSimCount, kFusedMaxParticles);
+			}
+			inst.hasPrevFrame = false;
+			inst.fullFinalizeFrames = 4u;
+			clearInstanceSlices();
 			continue;
+		}
 
 		const RE::NiTransform rootWorld = skin->rootParent ? skin->rootParent->world : geom->world;
 		const RE::NiTransform invRootWorld = rootWorld.Invert();
@@ -1380,7 +1400,11 @@ void ClothSimulation::CaptureForDclf(
 		}
 		lastKeptCapsuleChecks += keptCapCount;
 
-		const bool useCompact = topo.activeRenderIndexBuffer != nullptr;
+		if (resetSim)
+			inst.fullFinalizeFrames = 4u;
+		const bool useCompact = topo.activeRenderIndexBuffer != nullptr && inst.fullFinalizeFrames == 0u;
+		if (inst.fullFinalizeFrames > 0u)
+			--inst.fullFinalizeFrames;
 		fd.Counts[0] = topo.activeSimCount;
 		fd.Counts[1] = topo.renderVertexCount;
 		fd.Counts[2] = boneCount;
